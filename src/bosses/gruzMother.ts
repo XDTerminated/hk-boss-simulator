@@ -64,7 +64,8 @@ function buildArena(a: Assets): Arena {
     // The player walks in from the corridor west of the throne room.
     spawn: { x: 80.5, groundY: 16, faceRight: true },
     backgroundColor: "#05070c",
-    scenery: () => [...scene.drawables, ...(effects?.drawables() ?? [])],
+    staticScenery: () => scene.drawables,
+    scenery: () => effects?.drawables() ?? [],
     cameraTarget: camera,
     start(fight: Fight) {
       effects = new Effects(fight);

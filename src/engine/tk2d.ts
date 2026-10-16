@@ -15,7 +15,20 @@ export class SpriteLibrary {
     readonly clips: Map<string, Clip>,
   ) {}
 
-  static async load(baseUrl: string): Promise<SpriteLibrary> {
+  private static cache = new Map<string, Promise<SpriteLibrary>>();
+
+  /** Load a library once; restarts reuse it (libraries are never mutated). */
+  static load(baseUrl: string): Promise<SpriteLibrary> {
+    let p = SpriteLibrary.cache.get(baseUrl);
+    if (!p) {
+      p = SpriteLibrary.fetchLibrary(baseUrl);
+      p.catch(() => SpriteLibrary.cache.delete(baseUrl));
+      SpriteLibrary.cache.set(baseUrl, p);
+    }
+    return p;
+  }
+
+  private static async fetchLibrary(baseUrl: string): Promise<SpriteLibrary> {
     const res = await fetch(assetUrl(`${baseUrl}/anim.json`));
     if (!res.ok) throw new Error(`missing ${baseUrl}/anim.json — run the asset export (see README)`);
     const data = await res.json();

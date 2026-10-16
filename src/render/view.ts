@@ -67,7 +67,19 @@ export interface Drawable {
   draw(view: View): void;
 }
 
+/** Unity (perspective camera): sorting layer, then order in layer, then distance (far first). */
+export const compareDrawables = (a: Drawable, b: Drawable) => a.sortLayer - b.sortLayer || a.order - b.order || b.z - a.z;
+
 export function sortDrawables(list: Drawable[]) {
-  // Unity (perspective camera): sorting layer, then order in layer, then distance (far first).
-  list.sort((a, b) => a.sortLayer - b.sortLayer || a.order - b.order || b.z - a.z);
+  list.sort(compareDrawables);
+}
+
+/** Merge two lists already sorted by compareDrawables; on ties `a` (static scenery) comes first, like a stable sort. */
+export function mergeDrawables(a: Drawable[], b: Drawable[]): Drawable[] {
+  const out: Drawable[] = new Array(a.length + b.length);
+  let i = 0, j = 0, k = 0;
+  while (i < a.length && j < b.length) out[k++] = compareDrawables(a[i], b[j]) <= 0 ? a[i++] : b[j++];
+  while (i < a.length) out[k++] = a[i++];
+  while (j < b.length) out[k++] = b[j++];
+  return out;
 }

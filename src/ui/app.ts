@@ -110,7 +110,7 @@ export class App {
   }
 
   private uiSound(name: string) {
-    this.audio.play(name, { volume: 0.8 });
+    this.audio.play(name, { volume: 0.8, ui: true });
   }
 
   private item(label: string, onClick: () => void, extra: { class?: string; sub?: string } = {}) {
@@ -124,7 +124,7 @@ export class App {
   }
 
   showTitle() {
-    this.fight = null;
+    this.dropFight();
     this.audio.stopMusic(0.5);
     const el = h("div", { class: "screen title-screen" },
       h("div", { class: "logo" }),
@@ -251,6 +251,7 @@ export class App {
 
   async startFight(boss: BossEntry) {
     this.boss = boss;
+    this.dropFight(); // restart / retry: the old fight stops and goes quiet immediately, not after loading
     this.unmount();
     this.screen = "fight";
     const loading = h("div", { class: "screen loading" }, h("div", { class: "loading-text" }, "Loading…"));
@@ -271,11 +272,19 @@ export class App {
     this.input.enabled = true;
     const fx = new FxLayer(this.hitFxLib);
     await fx.loadCrack();
+    // a fresh audio session per fight: everything the previous fight left playing (Gruz's buzz, loops) is cut
+    this.audio.beginSession();
     const fight = new Fight(this.ctx, arena, this.input, this.knight, this.audio, this.loadout, this.spellLib, fx);
     fight.debug.hitboxes = this.showInfo;
     fight.onEnd = (o) => this.showResults(o);
     this.fight = fight;
     this.hud.reset(fight);
+  }
+
+  /** Leave the current fight: silence every sound it started. */
+  private dropFight() {
+    this.fight = null;
+    this.audio.endSession(0.25);
   }
 
   private fightKey(e: KeyboardEvent) {
@@ -320,8 +329,8 @@ export class App {
           this.showPauseAgain();
         }),
         this.item("Controls", () => this.showControls(() => this.showPauseAgain())),
-        this.item("Equipment", () => { void this.audio.ctx.resume(); this.fight = null; this.showEquipment(); }),
-        this.item("Quit to Title", () => { void this.audio.ctx.resume(); this.fight = null; this.showTitle(); }),
+        this.item("Equipment", () => { void this.audio.ctx.resume(); this.dropFight(); this.showEquipment(); }),
+        this.item("Quit to Title", () => { void this.audio.ctx.resume(); this.dropFight(); this.showTitle(); }),
       ),
     );
     this.mount("fight", el, resume);
@@ -336,6 +345,8 @@ export class App {
 
   private showResults(o: FightOutcome) {
     this.input.enabled = false;
+    // the fight stops updating behind the results screen: stop its loops (Gruz's buzz, footsteps…)
+    this.audio.stopSessionLoops(0.3);
     const won = o.result === "victory";
     const t = `${Math.floor(o.time / 60)}:${(o.time % 60).toFixed(2).padStart(5, "0")}`;
     const el = h("div", { class: `screen results ${won ? "won" : "lost"}` },
@@ -346,13 +357,13 @@ export class App {
       ),
       h("nav", { class: "menu" },
         this.item(won ? "Fight Again" : "Retry", () => this.boss && void this.startFight(this.boss)),
-        this.item("Change Equipment", () => { this.fight = null; this.showEquipment(); }),
-        this.item("Choose Another Boss", () => { this.fight = null; this.showBosses(); }),
-        this.item("Quit to Title", () => { this.fight = null; this.showTitle(); }),
+        this.item("Change Equipment", () => { this.dropFight(); this.showEquipment(); }),
+        this.item("Choose Another Boss", () => { this.dropFight(); this.showBosses(); }),
+        this.item("Quit to Title", () => { this.dropFight(); this.showTitle(); }),
       ),
     );
     // let the final moment render behind the results panel
-    setTimeout(() => this.mount("fight", el, () => { this.fight = null; this.showBosses(); }), won ? 1200 : 300);
+    setTimeout(() => this.mount("fight", el, () => { this.dropFight(); this.showBosses(); }), won ? 1200 : 300);
   }
 
   // ---- controls

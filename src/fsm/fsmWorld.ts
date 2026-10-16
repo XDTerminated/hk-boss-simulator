@@ -5,7 +5,7 @@ import { AttackTypes, HealthManager, type HitInstance } from "../enemy/healthMan
 import type { Enemy, Fight } from "../game/fight";
 import type { NailSlash } from "../hero/nailSlash";
 import type { Drawable } from "../render/view";
-import { assetUrl } from "../engine/assets";
+import { loadJson } from "../engine/assets";
 import "./actions";
 import { type GO, SceneGraph } from "./gameObject";
 import type { FsmHost } from "./host";
@@ -356,10 +356,8 @@ function overlaps(a: Box, b: Box) {
   return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
 }
 
-export async function loadFsm(url: string): Promise<FsmData> {
-  const res = await fetch(assetUrl(url));
-  if (!res.ok) throw new Error(`missing ${url}`);
-  return res.json();
+export function loadFsm(url: string): Promise<FsmData> {
+  return loadJson<FsmData>(url);
 }
 
 export { Time };

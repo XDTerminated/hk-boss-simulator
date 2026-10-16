@@ -20,7 +20,8 @@ import { FxLayer } from "../render/fx";
 import { KnightFx } from "../render/knightFx";
 import { FramePipeline, type Viewport } from "../render/pipeline";
 import type { LookCarrier, SceneLook } from "../render/sceneLook";
-import { type Drawable, sortDrawables, View } from "../render/view";
+import { StaticLayers } from "../render/staticLayers";
+import { type Drawable, mergeDrawables, sortDrawables, View } from "../render/view";
 import { HeroDeath, preloadHeroDeath } from "./heroDeath";
 import type { Loadout } from "./loadout";
 
@@ -54,8 +55,10 @@ export interface Arena {
   /** Camera clamp region. */
   bounds: Box;
   spawn: { x: number; groundY: number; faceRight: boolean };
-  /** Static scenery (background/foreground sprites), already sorted or sortable. */
+  /** Scenery drawn this frame (effects etc.); sorted together with the enemies every frame. */
   scenery(view: View): Drawable[];
+  /** Scenery that never changes (the room's sprites): returns the same array every call, sorted once. */
+  staticScenery?(): Drawable[];
   /** Called once when the fight starts: spawn enemies, start battle logic. */
   start(fight: Fight): void;
   update?(fight: Fight, dt: number): void;
@@ -87,6 +90,10 @@ export class Fight {
   ended = false;
   /** Fraction of a fixed step since the last physics update (Rigidbody2D interpolation). */
   renderAlpha = 1;
+  private staticSrc: Drawable[] | null = null;
+  private staticSorted: Drawable[] = [];
+  private staticSet = new Set<Drawable>();
+  private staticLayers: StaticLayers | null = null;
   /** Hit cracks, ghost slashes, slash impacts… */
   readonly fx: FxLayer;
   /** CameraTarget + CameraController port (advanced in Update/LateUpdate with scaled time). */
@@ -539,6 +546,15 @@ export class Fight {
     ctx.fillStyle = clearColor;
     ctx.fillRect(0, 0, view.width, view.height);
 
+    // the room's ~900 static sprites are sorted once; only the per-frame drawables are sorted each frame
+    const stat = this.arena.staticScenery?.() ?? [];
+    if (stat !== this.staticSrc) {
+      this.staticSrc = stat;
+      this.staticSorted = [...stat];
+      sortDrawables(this.staticSorted);
+      this.staticSet = new Set(stat);
+      if (!this.staticLayers && stat.length > 50 && !HEADLESS && typeof document !== "undefined") this.staticLayers = new StaticLayers();
+    }
     const list: Drawable[] = [...this.arena.scenery(view)];
     for (const e of this.enemies) list.push(...e.drawables());
     // Knight (sorting layer Default, order 0, z 0.004)
@@ -567,14 +583,16 @@ export class Fight {
     list.push(...this.knightFx.drawables(hx, hy, Math.sign(hero.body.scaleX) || 1));
     if (this.heroDeath) list.push(...this.heroDeath.drawables(alpha));
     sortDrawables(list);
-    let near = list;
+    const all = mergeDrawables(this.staticSorted, list);
+    let near = all;
     const plane = this.look?.blurPlane;
     if (pipe && plane) {
       // the scene camera's far clip ends at the BlurPlane; the background camera renders the rest
-      pipe.background(view, list.filter((d) => d.z > plane.z), clearColor);
-      near = list.filter((d) => d.z <= plane.z);
+      pipe.background(view, all.filter((d) => d.z > plane.z), clearColor);
+      near = all.filter((d) => d.z <= plane.z);
     }
-    for (const d of near) d.draw(view);
+    if (this.staticLayers && pipe) this.staticLayers.draw(view, near, (d) => this.staticSet.has(d));
+    else for (const d of near) d.draw(view);
     if (pipe) pipe.end(out, vp);
 
     if (this.debug.hitboxes) {

@@ -1,7 +1,7 @@
 import { assetUrl, HEADLESS, loadImage } from "../engine/assets";
 // Loads a scene exported by tools/export_scene.py: collision → World, sprites → Drawables.
 import { type Box, type Collider, Layer, World } from "../engine/physics";
-import type { Drawable, View } from "./view";
+import { CAM_DIST, type Drawable, type View } from "./view";
 
 interface SceneFrame { s: number; x: number; y: number; w: number; h: number; ox: number; oy: number; ppu: number; n: string }
 interface SceneSprite {
@@ -34,6 +34,11 @@ export interface SceneData {
 export class Scene {
   readonly world = new World();
   readonly drawables: Drawable[] = [];
+  private get tintCache() {
+    let c = tintCaches.get(this.data);
+    if (!c) tintCaches.set(this.data, (c = new Map()));
+    return c;
+  }
   /** Colliders by GameObject name (e.g. battle gates). */
   readonly named = new Map<string, Collider>();
 
@@ -43,10 +48,20 @@ export class Scene {
   }
 
   static async load(base: string, opts: SceneOptions = {}): Promise<Scene> {
-    const res = await fetch(assetUrl(`${base}/scene.json`));
-    if (!res.ok) throw new Error(`missing ${base}/scene.json — run tools/export_scene.py`);
-    const data = (await res.json()) as SceneData;
-    const sheets = await Promise.all(data.sheets.map((s) => loadImage(`${base}/${s}`)));
+    // scene data and sheets are loaded once; each fight builds a fresh Scene (its colliders change during a fight)
+    let p = sceneCache.get(base);
+    if (!p) {
+      p = (async () => {
+        const res = await fetch(assetUrl(`${base}/scene.json`));
+        if (!res.ok) throw new Error(`missing ${base}/scene.json — run tools/export_scene.py`);
+        const data = (await res.json()) as SceneData;
+        const sheets = await Promise.all(data.sheets.map((s) => loadImage(`${base}/${s}`)));
+        return { data, sheets };
+      })();
+      p.catch(() => sceneCache.delete(base));
+      sceneCache.set(base, p);
+    }
+    const { data, sheets } = await p;
     return new Scene(data, sheets, opts);
   }
 
@@ -98,25 +113,43 @@ export class Scene {
       const by0 = Math.min(...corners.map((c) => c[1])), by1 = Math.max(...corners.map((c) => c[1]));
       const sheet = this.sheets[fr.s];
       const needsTint = color[0] < 0.999 || color[1] < 0.999 || color[2] < 0.999;
-      const tinted = !HEADLESS && needsTint ? tintedFrame(sheet, fr, color) : null;
+      let tinted: HTMLCanvasElement | null = null;
+      if (!HEADLESS && needsTint) {
+        // identical sprites share one bake
+        const key = `${s.f}|${color[0]}|${color[1]}|${color[2]}`;
+        tinted = this.tintCache.get(key) ?? null;
+        if (!tinted) this.tintCache.set(key, (tinted = tintedFrame(sheet, fr, color)));
+      }
+      // sprite matrix × frame placement, composed once: world = M · F · pixel
+      const [ma, mb, mc2, md, me, mf] = s.m;
+      const fa = 1 / fr.ppu, fd = -1 / fr.ppu;
+      const pa = ma * fa, pb = mb * fa, pc = mc2 * fd, pd = md * fd;
+      const pe = ma * fr.ox + mc2 * fr.oy + me, pf = mb * fr.ox + md * fr.oy + mf;
+      const alpha = color[3];
+      const z = s.z;
+      const k = (CAM_DIST + z) / CAM_DIST;
+      const tiles = !!s.tiles;
       this.drawables.push({
         sortLayer: layerOrder.get(s.sortingLayer) ?? 0,
         order: s.order,
-        z: s.z,
+        z,
         draw: (v: View) => {
-          const r = v.visibleRect(s.z);
-          if (bx1 < r.x0 || bx0 > r.x1 || by1 < r.y0 || by0 > r.y1) return;
+          // cull against the visible rect at this depth (View.visibleRect, inlined)
+          const hw = (v.viewWidth / 2) * k, hh = (v.viewHeight / 2) * k;
+          if (bx1 < v.x - hw || bx0 > v.x + hw || by1 < v.y - hh || by0 > v.y + hh) return;
           const ctx = v.ctx;
-          v.setDepth(s.z);
-          ctx.save();
-          ctx.transform(s.m[0], s.m[1], s.m[2], s.m[3], s.m[4], s.m[5]);
-          ctx.transform(1 / fr.ppu, 0, 0, -1 / fr.ppu, fr.ox, fr.oy);
-          ctx.globalAlpha = color[3];
-          ctx.globalCompositeOperation = blend;
-          if (s.tiles) ctx.imageSmoothingEnabled = false;
+          // View.setDepth(z) · P in one setTransform
+          const sc = v.ppu / k;
+          const tx = v.ox + v.width / 2 - (v.x + v.shakeX) * sc, ty = v.oy + v.height / 2 + (v.y + v.shakeY) * sc;
+          ctx.setTransform(sc * pa, -sc * pb, sc * pc, -sc * pd, sc * pe + tx, -sc * pf + ty);
+          if (alpha !== 1) ctx.globalAlpha = alpha;
+          if (blend !== "source-over") ctx.globalCompositeOperation = blend;
+          if (tiles) ctx.imageSmoothingEnabled = false;
           if (tinted) ctx.drawImage(tinted, 0, 0);
           else ctx.drawImage(sheet, fr.x, fr.y, fr.w, fr.h, 0, 0, fr.w, fr.h);
-          ctx.restore();
+          if (alpha !== 1) ctx.globalAlpha = 1;
+          if (blend !== "source-over") ctx.globalCompositeOperation = "source-over";
+          if (tiles) ctx.imageSmoothingEnabled = true;
         },
       });
     }
@@ -135,6 +168,10 @@ export interface SceneOptions {
   skipCollider?(name: string, path: string): boolean;
 }
 
+
+const sceneCache = new Map<string, Promise<{ data: SceneData; sheets: HTMLImageElement[] }>>();
+/** Tint bakes per scene data, shared by every Scene built from it. */
+const tintCaches = new WeakMap<SceneData, Map<string, HTMLCanvasElement>>();
 
 /** Bake a multiply tint once (static scenery). */
 function tintedFrame(sheet: HTMLImageElement, f: SceneFrame, c: number[]) {
