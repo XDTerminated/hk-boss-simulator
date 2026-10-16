@@ -531,4 +531,14 @@ export class GameCamera {
   setQuake(q: boolean) {
     this.ctrl.camTarget.quaking = q;
   }
+
+  /** CameraController.FreezeInPlace(freezeTargetAlso): mode FROZEN (+ CameraTarget.FreezeInPlace → FREE). */
+  freezeInPlace(freezeTargetAlso = false) {
+    this.ctrl.mode = CamMode.FROZEN;
+    if (freezeTargetAlso) this.ctrl.camTarget.mode = TargetMode.FREE;
+  }
+
+  get frozen() {
+    return this.ctrl.mode === CamMode.FROZEN;
+  }
 }

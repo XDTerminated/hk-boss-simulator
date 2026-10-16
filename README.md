@@ -11,7 +11,7 @@ is git-ignored and never distributed, so anyone running this extracts it from th
 ## What's in
 
 - **Knight:** movement (exact port), nail with pogo and recoil, taking damage (knockback, hit-stop, i-frames,
-  invulnerability blink), death, soul gain, focus/heal, Vengeful Spirit and Shade Soul, Desolate Dive and
+  invulnerability blink), the full death sequence (Hero Death FSM: collapse, flung nail and shell, Shade, fade), soul gain, focus/heal, Vengeful Spirit and Shade Soul, Desolate Dive and
   Descending Dark, Howling Wraiths and Abyss Shriek.
 - **Charms:** 26 of 40 are simulated. The rest can be equipped but show as dimmed.
 - **Gruz Mother**, in her original Crossroads_04 throne room:
@@ -38,6 +38,8 @@ pip install --pre pyogg        # libogg/libvorbis for the audio rebuild
 cd tools
 python export_tk2d.py resources.assets 20600 ../public/extracted/knight            # Knight animations
 python export_tk2d.py resources.assets 23263 ../public/extracted/spells            # spell effects
+python export_tk2d.py resources.assets 22801 ../public/extracted/knight_shade      # Shade (death sequence)
+python export_hero_death.py                                                        # death crack, head/nail corpses
 python export_tk2d.py sharedassets32.assets 765 ../public/extracted/enemies/giant_fly
 python export_tk2d.py sharedassets40.assets 208 ../public/extracted/enemies/fly
 python export_tk2d.py sharedassets9.assets 197 ../public/extracted/props/gates
@@ -52,6 +54,7 @@ npm run dev           # http://localhost:5173
 npm test              # Knight movement/damage checks (headless)
 npm run test:spells   # spell/focus checks (needs the dev server running)
 npm run test:gruz     # full Gruz Mother fight, headless (needs the dev server running)
+npx tsx tools/death-test.ts   # Knight death sequence timing (needs the dev server running)
 ```
 
 If the game isn't at the default Steam path, set `HK_DIR`.

@@ -1025,14 +1025,17 @@ export class HeroController {
   private *Die(): Coroutine {
     const cState = this.cState;
     if (cState.dead) return;
+    // (normal map zones; the DREAM_WORLD / GODS_GLORY branch is not used by the arenas)
     this.body.vx = this.body.vy = 0;
     this.CancelRecoilHorizontal();
     this.AffectedByGravity(false);
-    this.heroBoxInactive = true;
+    this.heroBoxInactive = true; // HeroBox.inactive; rb2d.isKinematic (velocity stays 0, gravity off)
     this.SetState(ActorStates.no_input);
     cState.dead = true;
     this.resetMotion();
     this.hardLandingTimer = 0;
+    // renderer.enabled = false (Fight stops drawing the Knight while cState.dead) and
+    // heroDeathPrefab.SetActive(true): the fight spawns Knight/Hero Death and, one frame later, runs gm.PlayerDead
     this.env.emit("death");
     yield;
   }

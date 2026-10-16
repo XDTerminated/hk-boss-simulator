@@ -86,9 +86,8 @@ export class HeroAnimationController {
       this.playDashToIdle = false;
     }
     if (this.actorState === ActorStates.no_input) {
-      if (cState.dead) {
-        if (!a.isPlaying("Death") && a.currentClip?.name !== "Death") a.play("Death");
-      } else if (cState.recoilFrozen) a.play("Stun");
+      // no "dead" case: Die() disables the Knight's renderer and Knight/Hero Death plays the "Death" clip
+      if (cState.recoilFrozen) a.play("Stun");
       else if (cState.recoiling) a.play("Recoil");
     } else if (cState.dashing) {
       if (h.dashingDown) {

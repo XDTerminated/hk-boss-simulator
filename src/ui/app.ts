@@ -65,6 +65,7 @@ export class App {
     if (this.fight && this.screen === "fight") {
       this.fight.frame(dt);
       this.hud.draw(this.ctx, this.fight, dt);
+      this.fight.drawBlanker(this.ctx);
       this.updateInfo();
     } else {
       this.drawMenuBackdrop();
@@ -292,7 +293,7 @@ export class App {
 
   private showPause() {
     const f = this.fight;
-    if (!f || f.ended) return;
+    if (!f || f.ended || f.hero.cState.dead) return; // Die(): playerData.disablePause = true
     f.debug.paused = true;
     this.input.enabled = false;
     this.audio.ctx.suspend();

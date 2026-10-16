@@ -12,6 +12,8 @@ interface SceneMaterial { name: string; shader: string; colors?: Record<string, 
 interface SceneCollider {
   type: string; name: string; path: string; layer: number; components: string[];
   points?: number[][]; paths?: number[][][]; aabb?: number[]; rect?: number[]; battleGate?: boolean;
+  /** PhysicsMaterial2D friction (0 when the collider has no material) */
+  friction?: number;
 }
 
 export interface SceneData {
@@ -53,7 +55,7 @@ export class Scene {
       if (opts.skipCollider?.(c.name, c.path)) continue;
       const tags = new Set(c.components.filter((n) => ["NonSlider", "SteepSlope", "NonBouncer", "NoHardLanding", "NonThunker"].includes(n)));
       const add = (box: Box) => {
-        const col: Collider = { name: c.name, box, layer: c.layer === Layer.TERRAIN ? Layer.TERRAIN : c.layer, tags: tags.size ? tags : undefined };
+        const col: Collider = { name: c.name, box, layer: c.layer === Layer.TERRAIN ? Layer.TERRAIN : c.layer, tags: tags.size ? tags : undefined, friction: c.friction ?? 0 };
         this.world.add(col);
         return col;
       };

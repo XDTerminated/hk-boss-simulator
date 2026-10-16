@@ -2,24 +2,26 @@
 //   [FixedUpdate -> physics -> collision/trigger callbacks] x N (50 Hz accumulator, scaled time)
 //   input -> Update -> coroutines -> LateUpdate (animators) -> render
 import type { AudioSystem } from "../engine/audio";
-import { type Coroutine, CoroutineRunner, waitUnscaled } from "../engine/coroutine";
+import { type Coroutine, CoroutineRunner, waitSeconds } from "../engine/coroutine";
 import type { Input } from "../engine/input";
 import { type Box, type Collider, FIXED_DT, Layer, MAX_DT, polyOverlapsBox, type Vec2, type World } from "../engine/physics";
 import type { SpriteLibrary } from "../engine/tk2d";
 import { Time } from "../engine/time";
 import { roundToInt } from "../enemy/healthManager";
 import { AttackTypes, type HealthManager, type HitInstance } from "../enemy/healthManager";
-import { KNIGHT_BODY } from "../hero/constants";
+import { HC, KNIGHT_BODY } from "../hero/constants";
 import { HeroController, type HeroEvent } from "../hero/heroController";
 import type { NailSlash } from "../hero/nailSlash";
 import { SpellControl } from "../hero/spells";
 import { HEADLESS } from "../engine/assets";
 import { GameCamera, type HeroCamState } from "../render/camera";
+import { ScreenFader } from "../render/fade";
 import { FxLayer } from "../render/fx";
 import { KnightFx } from "../render/knightFx";
 import { FramePipeline, type Viewport } from "../render/pipeline";
 import type { LookCarrier, SceneLook } from "../render/sceneLook";
 import { type Drawable, sortDrawables, View } from "../render/view";
+import { HeroDeath, preloadHeroDeath } from "./heroDeath";
 import type { Loadout } from "./loadout";
 
 export interface Enemy {
@@ -91,6 +93,10 @@ export class Fight {
   readonly camera: GameCamera;
   /** Knight/HeroLight + Knight/Vignette. */
   readonly knightFx = new KnightFx();
+  /** Knight/Hero Death, active once the Knight dies (HeroController.Die → heroDeathPrefab.SetActive(true)). */
+  heroDeath: HeroDeath | null = null;
+  /** HudCamera/Blanker (CameraFade "RESPAWN FADE"). */
+  readonly blanker = new ScreenFader();
   /** Camera viewport inside the visible canvas (ForceCameraAspect), set each render. */
   viewport: Viewport | null = null;
   private look: SceneLook | undefined;
@@ -146,6 +152,7 @@ export class Fight {
     if (this.look?.heroLightColor) this.knightFx.lightColor = this.look.heroLightColor;
     if (this.look?.overLayer !== undefined) this.knightFx.overLayer = this.look.overLayer;
     void this.knightFx.load();
+    void preloadHeroDeath();
     arena.start(this);
   }
 
@@ -179,9 +186,9 @@ export class Fight {
       if (d?.amount) this.hitsTaken++;
     }
     if (e === "shake") this.cameraShake((data as { big?: boolean })?.big ? 0.35 : 0.2, 0.25);
-    if (e === "death") this.co.start(this.deathSequence());
-    if (e === "death") this.knightFx.death();
-    if (e === "damaged" && (data as { amount?: number })?.amount) {
+    if (e === "death") this.heroDied();
+    // A lethal hit goes straight to Die(): StartRecoil (damageEffectFSM "DAMAGE") never runs.
+    if (e === "damaged" && (data as { amount?: number })?.amount && this.hero.playerData.health > 0) {
       // Knight/Effects/Damage Effect "Knight Damage" FSM: Hit Crack + GhostDark slashes + AverageShake
       this.fx.heroDamage(this.hero.body.x, this.hero.body.y);
       this.knightFx.damage(); // DAMAGE → Vignette "Darkness Control" + HeroLight "HeroLight Control"
@@ -193,8 +200,32 @@ export class Fight {
     this.onHeroEvent?.(e, data);
   }
 
-  private *deathSequence(): Coroutine {
-    yield* waitUnscaled(2.85); // HeroController.DEATH_WAIT
+  /** HeroController.Die: renderer.enabled = false, heroDeathPrefab.SetActive(true), then (next frame) gm.PlayerDead. */
+  private heroDied() {
+    const h = this.hero;
+    this.heroDeath = new HeroDeath(
+      {
+        lib: this.lib, world: this.world, playerData: h.playerData, co: this.co, fx: this.fx,
+        sfx: (n, v) => this.sfx(n, v),
+        cameraShake: (m, t) => this.cameraShake(m, t),
+        freezeMomentType: (t) => this.freezeMomentType(t),
+        lightDeath: () => this.knightFx.death(),
+        overLayer: this.knightFx.overLayer,
+      },
+      h.body.x, h.body.y, h.body.scaleX,
+    );
+    this.co.start(this.PlayerDead(HC.DEATH_WAIT));
+  }
+
+  /** GameManager.PlayerDead (started one frame after Die activates Hero Death). */
+  private *PlayerDead(waitTime: number): Coroutine {
+    yield; // Die: yield return null; StartCoroutine(gm.PlayerDead(DEATH_WAIT))
+    this.camera.freezeInPlace(true);
+    yield* waitSeconds(waitTime); // WaitForSeconds: scaled time
+    this.camera.freezeInPlace(); // cameraCtrl.FadeOut(CameraFadeType.HERO_DEATH): SetMode(FROZEN), "RESPAWN FADE"
+    this.blanker.fadeIn(0.75);
+    yield* waitSeconds(0.8);
+    // ReadyForRespawn in the game; here the fight ends and the results screen shows over the black screen.
     this.end("death");
   }
 
@@ -271,6 +302,11 @@ export class Fight {
     this.render();
   }
 
+  /** HudCamera/Blanker, drawn by the app after the HUD. */
+  drawBlanker(ctx: CanvasRenderingContext2D) {
+    this.blanker.draw(ctx);
+  }
+
   /** Render the current state immediately (tools). */
   renderNow() {
     this.render();
@@ -310,6 +346,7 @@ export class Fight {
     const hero = this.hero;
     hero.update(dt);
     hero.spells?.update(dt);
+    this.heroDeath?.update(dt);
     for (const e of this.enemies) e.update?.(dt);
     this.arena.update?.(this, dt);
     this.cameraUpdate(dt);
@@ -317,10 +354,12 @@ export class Fight {
     hero.runCoroutines(dt);
     this.co.tick();
     this.fx.update(dt);
+    this.blanker.update(dt);
     // LateUpdate
     hero.lateUpdate();
     hero.animCtrl.animator.update(dt);
     for (const s of Object.values(hero.slashes)) s.anim.update(dt);
+    this.heroDeath?.lateUpdate(dt);
     for (const e of this.enemies) e.lateUpdate?.(dt);
     this.enemies = this.enemies.filter((e) => e.active);
     this.cameraLateUpdate(dt);
@@ -342,6 +381,7 @@ export class Fight {
     hero.spells?.fixedUpdate();
     for (const s of Object.values(hero.slashes)) s.fixedUpdate();
     for (const e of this.enemies) e.fixedUpdate?.();
+    this.heroDeath?.fixedUpdate();
     hero.physicsStep();
     // all bodies have moved: trigger callbacks (Unity runs them after the whole physics step)
     for (const e of this.enemies) e.afterPhysics?.();
@@ -507,10 +547,13 @@ export class Fight {
       draw: (v) => {
         v.setDepth(0.004);
         const flash = hero.flash.fx;
-        this.lib.draw(v.ctx, hero.animCtrl.animator.spriteFrame, hx, hy, hero.body.scaleX * KNIGHT_BODY.spriteScaleX, 1, 1, {
-          color: hero.spriteColor,
-          flash,
-        });
+        // Die(): renderer.enabled = false (Hero Death draws the corpse instead)
+        if (!hero.cState.dead) {
+          this.lib.draw(v.ctx, hero.animCtrl.animator.spriteFrame, hx, hy, hero.body.scaleX * KNIGHT_BODY.spriteScaleX, 1, 1, {
+            color: hero.spriteColor,
+            flash,
+          });
+        }
         for (const s of Object.values(hero.slashes)) {
           if (!s.meshEnabled) continue;
           const p = s.worldPos();
@@ -522,6 +565,7 @@ export class Fight {
       },
     });
     list.push(...this.knightFx.drawables(hx, hy, Math.sign(hero.body.scaleX) || 1));
+    if (this.heroDeath) list.push(...this.heroDeath.drawables(alpha));
     sortDrawables(list);
     let near = list;
     const plane = this.look?.blurPlane;

@@ -302,6 +302,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
       bu.setAnimation(a.gruz, "Fall"); // defaultClipId 10
       bu.addBody(world, { offset: { x: 0.046875, y: -0.6484375 }, size: { x: 2.4375, y: 1.703125 }, isTrigger: false }, 1);
       bu.setPosition(pos.x, pos.y);
+      bu.body!.friction = 0.2; // collider material "Geo Small"
       bu.bounceFactor = 0.5;
       const steam = g.create("Corpse Steam", bu);
       steam.particles = fx.steam(steam);

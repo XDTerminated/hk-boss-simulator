@@ -45,6 +45,8 @@ export interface Collider {
   noQuery?: boolean;
   /** Not solid for Body.step (query-only shape). */
   noContact?: boolean;
+  /** PhysicsMaterial2D friction (Physics2D's default material, FrictionlessSurface, is 0). */
+  friction?: number;
 }
 
 export interface RayHit { point: Vec2; distance: number; collider: Collider; normal: Vec2 }
@@ -136,6 +138,8 @@ export class Body {
   vy = 0;
   gravityScale = 1;
   scaleX = 1;
+  /** PhysicsMaterial2D friction of this body's collider (0 = FrictionlessSurface, e.g. the Knight). */
+  friction = 0;
   /** Previous physics position, for Rigidbody2D interpolation when rendering. */
   prevX = 0;
   prevY = 0;
@@ -167,11 +171,11 @@ export class Body {
     for (let iter = 0; iter < 4 && remaining > 0; iter++) {
       const dx = this.vx * dt * remaining, dy = this.vy * dt * remaining;
       if (dx === 0 && dy === 0) break;
-      let bestT = Infinity, bestN: Vec2 | null = null, bestE: Box | null = null;
+      let bestT = Infinity, bestN: Vec2 | null = null, bestE: Box | null = null, bestC: Collider | null = null;
       for (const s of solids) {
         const e = { x0: s.box.x0 - hx - SKIN, y0: s.box.y0 - hy - SKIN, x1: s.box.x1 + hx + SKIN, y1: s.box.y1 + hy + SKIN };
         const hit = sweep(cx, cy, dx, dy, e);
-        if (hit && hit.t < bestT) { bestT = hit.t; bestN = hit.n; bestE = e; }
+        if (hit && hit.t < bestT) { bestT = hit.t; bestN = hit.n; bestE = e; bestC = s; }
       }
       if (!bestN || !bestE) {
         cx += dx; cy += dy;
@@ -181,8 +185,17 @@ export class Body {
       // snap exactly onto the skin boundary so later strict tests are stable
       if (bestN.x < 0) cx = bestE.x0; else if (bestN.x > 0) cx = bestE.x1;
       if (bestN.y < 0) cy = bestE.y0; else if (bestN.y > 0) cy = bestE.y1;
-      if (bestN.x !== 0 && this.vx * bestN.x < 0) this.vx = 0;
-      if (bestN.y !== 0 && this.vy * bestN.y < 0) this.vy = 0;
+      // Box2D contact: the normal impulse removes the approaching velocity; friction (mixed as sqrt(a * b)) can
+      // remove at most mu times that from the tangential velocity
+      const mu = Math.sqrt(this.friction * (bestC?.friction ?? 0));
+      if (bestN.x !== 0 && this.vx * bestN.x < 0) {
+        if (mu > 0) this.vy -= Math.sign(this.vy) * Math.min(Math.abs(this.vy), mu * Math.abs(this.vx));
+        this.vx = 0;
+      }
+      if (bestN.y !== 0 && this.vy * bestN.y < 0) {
+        if (mu > 0) this.vx -= Math.sign(this.vx) * Math.min(Math.abs(this.vx), mu * Math.abs(this.vy));
+        this.vy = 0;
+      }
       remaining *= 1 - bestT;
     }
     this.x = cx - this.offset.x * this.scaleX;

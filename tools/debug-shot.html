@@ -48,6 +48,7 @@
       if (kind === "state") { const pre = document.createElement("pre"); pre.id = "dump"; pre.textContent = `attacking=${f.hero.cState.attacking} anim=${f.hero.animCtrl.animator.currentClip?.name} url=${location.href}`; document.body.append(pre); }
       if (kind === "hp") f.hero.playerData.health = Number(arg);
       if (kind === "soul") f.hero.playerData.MPCharge = Number(arg);
+      if (kind === "die") { f.hero.playerData.health = 1; f.hero.TakeDamage(null, 0, 1, 1); }
       if (kind === "kill") {
         const w = f.enemies[0];
         for (let i = 0; i < 400; i++) {

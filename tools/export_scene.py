@@ -437,6 +437,16 @@ def main():
         return mat_index[key]
 
     # ---- colliders
+    def collider_friction(co, d):
+        """PhysicsMaterial2D friction: the collider's material, else Physics2DSettings' default (FrictionlessSurface, 0)."""
+        mo = A.resolve(co.assets_file, d.get("m_Material")) if d.get("m_Material", {}).get("m_PathID") else None
+        if mo is None:
+            return 0.0
+        try:
+            return r6(A.tt(mo).get("friction", 0.0))
+        except Exception:  # noqa: BLE001
+            return 0.0
+
     colliders, triggers = [], []
     ctypes = ("BoxCollider2D", "PolygonCollider2D", "EdgeCollider2D", "CircleCollider2D")
     for go_pid, god in G.go.items():
@@ -456,6 +466,7 @@ def main():
             ent = {"type": cn, "name": god["m_Name"], "path": G.path(go_pid), "layer": layer,
                    "layerName": layer_names[layer] if layer < len(layer_names) else str(layer),
                    "components": [n for n in cnames if n not in ctypes]}
+            ent["friction"] = collider_friction(co, d)
             if cn == "BoxCollider2D":
                 sx, sy = d["m_Size"]["x"] / 2, d["m_Size"]["y"] / 2
                 pts = [apply2(M, off["x"] + px, off["y"] + py) for px, py in ((-sx, -sy), (sx, -sy), (sx, sy), (-sx, sy))]
