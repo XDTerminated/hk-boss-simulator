@@ -104,6 +104,7 @@ export const NavHub = {
   enabled: true,
   /** Swallow the mouseup that follows a captured mousedown (so it doesn't click the menu underneath). */
   swallowMouseUp: false,
+  swallowSince: 0,
   private_lastPad: [] as boolean[],
   private_repeat: { dir: "", t: 0 },
 
@@ -125,16 +126,18 @@ export const NavHub = {
       e.stopImmediatePropagation();
       const cb = this.capture;
       this.capture = null;
+      this.swallowSince = performance.now();
       cb(`Mouse${e.button}`);
     }, true);
+    const swallowing = () => this.swallowMouseUp && performance.now() - this.swallowSince < 1000;
     window.addEventListener("mouseup", (e) => {
-      if (this.swallowMouseUp) {
+      if (swallowing()) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
     }, true);
     window.addEventListener("click", (e) => {
-      if (this.swallowMouseUp) {
+      if (swallowing()) {
         e.preventDefault();
         e.stopImmediatePropagation();
         this.swallowMouseUp = false;

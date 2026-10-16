@@ -70,7 +70,9 @@ The game's defaults:
 | Quick cast | `F` |
 | Pause | `Esc` |
 
-Change them under **Controls**. In a fight, `F1` toggles hitboxes and a state readout. The pause menu has restart,
+Change them under **Controls**. Keyboard keys, all mouse buttons (left, right, middle, and the two side buttons)
+and gamepad buttons can be bound. The browser's right-click menu and the side buttons' Back/Forward navigation are
+suppressed while the game is open. In a fight, `F1` toggles hitboxes and a state readout. The pause menu has restart,
 game speed (1×, 0.5×, 0.25×) and hitbox toggles.
 
 ## How fidelity is achieved

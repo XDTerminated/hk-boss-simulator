@@ -7,6 +7,12 @@
   //   ?boss=gruz_mother&ops=adv:30,down:KeyX,adv:3,up:KeyX&info=1
   //   ?screen=equipment   (menus)
   const q = new URLSearchParams(location.search);
+  if (q.get("bind")) {
+    const [action, code] = q.get("bind").split("=");
+    const b = JSON.parse(localStorage.getItem("hkbt.bindings.v1") || "null");
+    if (b) { b[action].keys = [code]; localStorage.setItem("hkbt.bindings.v1", JSON.stringify(b)); }
+    else localStorage.setItem("hkbt.bindings.v1", JSON.stringify({ [action]: { keys: [code], pad: [] } }));
+  }
   window.addEventListener("game-ready", async () => {
     const app = window.app;
     if (q.get("screen") === "equipment") app.showEquipment();
@@ -37,6 +43,9 @@
       if (kind === "down") window.dispatchEvent(new KeyboardEvent("keydown", { code: arg }));
       if (kind === "up") window.dispatchEvent(new KeyboardEvent("keyup", { code: arg }));
       if (kind === "adv") f.advance(Number(arg));
+      if (kind === "mdown") window.dispatchEvent(new MouseEvent("mousedown", { button: Number(arg), cancelable: true }));
+      if (kind === "mup") window.dispatchEvent(new MouseEvent("mouseup", { button: Number(arg), cancelable: true }));
+      if (kind === "state") { const pre = document.createElement("pre"); pre.id = "dump"; pre.textContent = `attacking=${f.hero.cState.attacking} anim=${f.hero.animCtrl.animator.currentClip?.name} url=${location.href}`; document.body.append(pre); }
       if (kind === "hp") f.hero.playerData.health = Number(arg);
       if (kind === "soul") f.hero.playerData.MPCharge = Number(arg);
       if (kind === "kill") {
