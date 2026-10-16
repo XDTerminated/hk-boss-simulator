@@ -1,0 +1,491 @@
+// Application shell: title → equipment → boss select → fight → results, plus pause, controls and audio.
+import { BOSSES, type BossEntry } from "../bosses/registry";
+import { AudioSystem } from "../engine/audio";
+import { ACTIONS, type ActionName, type Bindings, defaultBindings, Input, keyLabel, padLabel } from "../engine/input";
+import type { SpriteLibrary } from "../engine/tk2d";
+import { Fight, type FightOutcome } from "../game/fight";
+import {
+  CHARMS, type Loadout, loadLoadout, NAIL_NAMES, notchesUsed, saveLoadout, SPELL_NAMES,
+} from "../game/loadout";
+import { clear, h } from "./dom";
+import { FxLayer } from "../render/fx";
+import { Hud } from "./hud";
+import { icon } from "./icons";
+import { MenuNav, NavHub } from "./nav";
+
+type Screen = "title" | "equipment" | "bosses" | "fight" | "controls" | "audio";
+
+export class App {
+  readonly input = new Input();
+  readonly audio: AudioSystem;
+  loadout: Loadout = loadLoadout();
+  private ui: HTMLElement;
+  private nav: MenuNav | null = null;
+  private fight: Fight | null = null;
+  private hud: Hud;
+  private boss: BossEntry | null = null;
+  private screen: Screen = "title";
+  private last = 0;
+  private infoEl: HTMLElement;
+  showInfo = false;
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private ctx: CanvasRenderingContext2D,
+    private knight: SpriteLibrary,
+    private spellLib: SpriteLibrary | null = null,
+    private hitFxLib: SpriteLibrary | null = null,
+  ) {
+    this.ui = document.getElementById("ui")!;
+    this.infoEl = document.getElementById("info")!;
+    this.audio = new AudioSystem();
+    this.hud = new Hud();
+    NavHub.install(() => this.input.bindings);
+    window.addEventListener("pointerdown", () => this.audio.resume());
+    window.addEventListener("keydown", (e) => {
+      this.audio.resume();
+      if (this.screen === "fight" && this.fight && !this.nav) this.fightKey(e);
+    });
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  async init() {
+    void this.audio.loadBank("/extracted/audio/knight", "knight");
+    void this.audio.loadBank("/extracted/audio/ui", "ui");
+    await this.hud.load();
+    this.showTitle();
+  }
+
+  // ----------------------------------------------------------------- loop
+
+  private loop(t: number) {
+    const dt = this.last ? (t - this.last) / 1000 : 1 / 60;
+    this.last = t;
+    this.resize();
+    if (this.fight && this.screen === "fight") {
+      this.fight.frame(dt);
+      this.hud.draw(this.ctx, this.fight, dt);
+      this.updateInfo();
+    } else {
+      this.drawMenuBackdrop();
+    }
+    requestAnimationFrame((tt) => this.loop(tt));
+  }
+
+  private resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(window.innerWidth * dpr), hh = Math.round(window.innerHeight * dpr);
+    if (this.canvas.width !== w || this.canvas.height !== hh) {
+      this.canvas.width = w;
+      this.canvas.height = hh;
+    }
+  }
+
+  private drawMenuBackdrop() {
+    const c = this.ctx;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillStyle = "#000";
+    c.fillRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  // ------------------------------------------------------------- screens
+
+  private mount(screen: Screen, el: HTMLElement, onBack?: () => void, columns?: number) {
+    this.nav?.dispose();
+    this.nav = null;
+    clear(this.ui);
+    this.screen = screen;
+    this.ui.append(el);
+    this.ui.hidden = false;
+    this.nav = new MenuNav(el, { onBack, columns });
+    this.uiSound("ui_change_selection");
+  }
+
+  private unmount() {
+    this.nav?.dispose();
+    this.nav = null;
+    clear(this.ui);
+    this.ui.hidden = true;
+  }
+
+  private uiSound(name: string) {
+    this.audio.play(name, { volume: 0.8 });
+  }
+
+  private item(label: string, onClick: () => void, extra: { class?: string; sub?: string } = {}) {
+    return h("button", { class: `menu-item ${extra.class ?? ""}`, "data-nav": true, onclick: () => { this.uiSound("ui_button_confirm"); onClick(); } },
+      h("span", { class: "pointer left" }), h("span", { class: "label" }, label), extra.sub ? h("span", { class: "sub" }, extra.sub) : null,
+      h("span", { class: "pointer right" }));
+  }
+
+  private title(text: string) {
+    return h("div", { class: "title-block" }, h("h1", {}, text), h("div", { class: "fleur top" }));
+  }
+
+  showTitle() {
+    this.fight = null;
+    this.audio.stopMusic(0.5);
+    const el = h("div", { class: "screen title-screen" },
+      h("div", { class: "logo" }),
+      h("div", { class: "subtitle" }, "Boss Trainer"),
+      h("nav", { class: "menu" },
+        this.item("Start", () => this.showEquipment()),
+        this.item("Controls", () => this.showControls(() => this.showTitle())),
+        this.item("Audio", () => this.showAudio(() => this.showTitle())),
+      ),
+    );
+    this.mount("title", el);
+  }
+
+  // ---- equipment
+
+  showEquipment() {
+    const l = this.loadout;
+    const save = () => saveLoadout(l);
+    const rerender = (focus?: string) => {
+      const idx = this.nav?.index ?? 0;
+      this.showEquipment();
+      if (focus) {
+        const el = this.ui.querySelector<HTMLElement>(`[data-key="${focus}"]`);
+        if (el && this.nav) this.nav.select(Array.from(this.ui.querySelectorAll("[data-nav]")).indexOf(el));
+      } else this.nav?.select(idx);
+    };
+
+    const toggle = (key: string, label: string, get: () => boolean, set: (v: boolean) => void, iconName?: string) =>
+      h("button", {
+        class: `equip-toggle ${get() ? "on" : "off"}`, "data-nav": true, "data-key": key,
+        onclick: () => { set(!get()); save(); this.uiSound("ui_button_confirm"); rerender(key); },
+      }, iconName ? icon(iconName) : null, h("span", { class: "name" }, label), h("span", { class: "state" }, get() ? "Equipped" : "—"));
+
+    const stepper = (key: string, label: string, values: string[], get: () => number, set: (v: number) => void, iconFor?: (v: number) => string) => {
+      const el = h("button", {
+        class: "equip-stepper", "data-nav": true, "data-adjust": true, "data-key": key,
+        onclick: () => { set((get() + 1) % values.length); save(); this.uiSound("ui_change_selection"); rerender(key); },
+      }, iconFor ? icon(iconFor(get())) : null, h("span", { class: "name" }, label), h("span", { class: "value" }, "‹ ", values[get()], " ›"));
+      el.addEventListener("navleft", () => { set((get() - 1 + values.length) % values.length); save(); this.uiSound("ui_change_selection"); rerender(key); });
+      el.addEventListener("navright", () => { set((get() + 1) % values.length); save(); this.uiSound("ui_change_selection"); rerender(key); });
+      return el;
+    };
+
+    const used = notchesUsed(l);
+    const over = used > l.notches;
+    const charms = CHARMS.map((c) => {
+      const on = l.charms.includes(c.id);
+      return h("button", {
+        class: `charm ${on ? "on" : ""} ${c.implemented ? "" : "unimpl"}`, "data-nav": true, "data-row": true, "data-key": `charm${c.id}`,
+        title: `${c.name} — ${c.cost} notch${c.cost === 1 ? "" : "es"}${c.implemented ? "" : " (effect not simulated yet)"}`,
+        onclick: () => {
+          l.charms = on ? l.charms.filter((x) => x !== c.id) : [...l.charms, c.id];
+          l.overcharmed = notchesUsed(l) > l.notches;
+          save();
+          this.uiSound(on ? "ui_charm_unequip" : "ui_charm_equip");
+          rerender(`charm${c.id}`);
+        },
+      }, icon(`charm_${c.id}`, c.name), h("span", { class: "cost" }, "●".repeat(c.cost)));
+    });
+
+    const sel = l.charms.map((id) => CHARMS[id - 1]);
+    const el = h("div", { class: "screen equipment" },
+      this.title("Equipment"),
+      h("div", { class: "equip-grid" },
+        h("section", {},
+          h("h2", {}, "Abilities"),
+          toggle("dash", "Mothwing Cloak", () => l.abilities.mothwingCloak, (v) => (l.abilities.mothwingCloak = v), "ability_mothwing_cloak"),
+          toggle("shade", "Shade Cloak", () => l.abilities.shadeCloak, (v) => (l.abilities.shadeCloak = v), "ability_shade_cloak"),
+          toggle("claw", "Mantis Claw", () => l.abilities.mantisClaw, (v) => (l.abilities.mantisClaw = v), "ability_mantis_claw"),
+          toggle("wings", "Monarch Wings", () => l.abilities.monarchWings, (v) => (l.abilities.monarchWings = v), "ability_monarch_wings"),
+          h("h2", {}, "Spells"),
+          stepper("fireball", "Fireball", [...SPELL_NAMES.fireball], () => l.spells.fireball, (v) => (l.spells.fireball = v as 0 | 1 | 2), (v) => (v === 2 ? "spell_shade_soul" : "spell_vengeful_spirit")),
+          stepper("quake", "Dive", [...SPELL_NAMES.quake], () => l.spells.quake, (v) => (l.spells.quake = v as 0 | 1 | 2), (v) => (v === 2 ? "spell_descending_dark" : "spell_desolate_dive")),
+          stepper("scream", "Scream", [...SPELL_NAMES.scream], () => l.spells.scream, (v) => (l.spells.scream = v as 0 | 1 | 2), (v) => (v === 2 ? "spell_abyss_shriek" : "spell_howling_wraiths")),
+        ),
+        h("section", {},
+          h("h2", {}, "Nail"),
+          stepper("nail", "Nail", NAIL_NAMES, () => l.nailLevel, (v) => (l.nailLevel = v as Loadout["nailLevel"]), (v) => `nail_${v}`),
+          h("div", { class: "hint" }, `Damage ${5 + 4 * l.nailLevel}`),
+          h("h2", {}, "Vitality"),
+          stepper("masks", "Masks", ["5", "6", "7", "8", "9"], () => l.masks - 5, (v) => (l.masks = v + 5)),
+          stepper("vessels", "Soul Vessels", ["0", "1", "2", "3"], () => l.soulVessels, (v) => (l.soulVessels = v)),
+          stepper("notches", "Charm Notches", ["3", "4", "5", "6", "7", "8", "9", "10", "11"], () => l.notches - 3, (v) => {
+            l.notches = v + 3;
+            l.overcharmed = notchesUsed(l) > l.notches;
+          }),
+        ),
+        h("section", { class: "charms-section" },
+          h("h2", {}, "Charms"),
+          h("div", { class: `notches ${over ? "over" : ""}` }, `Notches ${used} / ${l.notches}`, over ? h("span", { class: "overcharmed" }, " — Overcharmed (double damage taken)") : null),
+          h("div", { class: "equipped-list" }, sel.length ? sel.map((c) => c.name).join(" · ") : "No charms equipped"),
+          h("div", { class: "charm-grid" }, charms),
+          h("div", { class: "hint" }, "Dimmed charms are selectable but their effect is not simulated yet."),
+        ),
+      ),
+      h("nav", { class: "menu row" },
+        this.item("Choose Boss", () => this.showBosses()),
+        this.item("Back", () => this.showTitle()),
+      ),
+    );
+    this.mount("equipment", el, () => this.showTitle());
+  }
+
+  // ---- boss select
+
+  showBosses() {
+    const el = h("div", { class: "screen bosses" },
+      this.title("Choose Your Foe"),
+      h("div", { class: "boss-list" },
+        BOSSES.map((b) =>
+          h("button", { class: "boss-card", "data-nav": true, onclick: () => { this.uiSound("ui_button_confirm"); void this.startFight(b); } },
+            h("div", { class: "portrait" }, b.portrait ? h("img", { src: b.portrait, alt: "" }) : icon(`boss_${b.id}`)),
+            h("div", { class: "boss-text" }, h("div", { class: "boss-name" }, b.name), h("div", { class: "boss-area" }, b.area),
+              h("div", { class: "boss-desc" }, b.description)),
+          ),
+        ),
+      ),
+      h("nav", { class: "menu" }, this.item("Back", () => this.showEquipment())),
+    );
+    this.mount("bosses", el, () => this.showEquipment());
+  }
+
+  // ---- fight
+
+  async startFight(boss: BossEntry) {
+    this.boss = boss;
+    this.unmount();
+    this.screen = "fight";
+    const loading = h("div", { class: "screen loading" }, h("div", { class: "loading-text" }, "Loading…"));
+    this.ui.append(loading);
+    this.ui.hidden = false;
+    let arena;
+    try {
+      arena = await boss.build({ audio: this.audio, knight: this.knight });
+    } catch (e) {
+      console.error(e);
+      clear(this.ui);
+      this.ui.append(h("div", { class: "screen" }, this.title("Failed to load"), h("p", { class: "error-text" }, String(e))));
+      this.nav = new MenuNav(this.ui, { onBack: () => this.showBosses() });
+      return;
+    }
+    clear(this.ui);
+    this.ui.hidden = true;
+    this.input.enabled = true;
+    const fx = new FxLayer(this.hitFxLib);
+    await fx.loadCrack();
+    const fight = new Fight(this.ctx, arena, this.input, this.knight, this.audio, this.loadout, this.spellLib, fx);
+    fight.debug.hitboxes = this.showInfo;
+    fight.onEnd = (o) => this.showResults(o);
+    this.fight = fight;
+    this.hud.reset(fight);
+  }
+
+  private fightKey(e: KeyboardEvent) {
+    const b = this.input.bindings;
+    if (b.pause.keys.includes(e.code) && !e.repeat) {
+      e.preventDefault();
+      this.showPause();
+    }
+    if (e.code === "F1") {
+      e.preventDefault();
+      this.showInfo = !this.showInfo;
+      if (this.fight) this.fight.debug.hitboxes = this.showInfo;
+    }
+  }
+
+  private showPause() {
+    const f = this.fight;
+    if (!f || f.ended) return;
+    f.debug.paused = true;
+    this.input.enabled = false;
+    this.audio.ctx.suspend();
+    const resume = () => {
+      this.unmount();
+      this.screen = "fight";
+      f.debug.paused = false;
+      this.input.enabled = true;
+      void this.audio.ctx.resume();
+    };
+    const speeds = [1, 0.5, 0.25];
+    const el = h("div", { class: "screen pause" },
+      this.title("Paused"),
+      h("nav", { class: "menu" },
+        this.item("Resume", resume),
+        this.item("Restart Fight", () => { void this.audio.ctx.resume(); this.boss && void this.startFight(this.boss); }),
+        this.item(`Game Speed: ${f.debug.timeScale}×`, () => {
+          f.debug.timeScale = speeds[(speeds.indexOf(f.debug.timeScale) + 1) % speeds.length];
+          this.showPauseAgain();
+        }),
+        this.item(`Hitboxes: ${f.debug.hitboxes ? "On" : "Off"}`, () => {
+          f.debug.hitboxes = !f.debug.hitboxes;
+          this.showInfo = f.debug.hitboxes;
+          this.showPauseAgain();
+        }),
+        this.item("Controls", () => this.showControls(() => this.showPauseAgain())),
+        this.item("Equipment", () => { void this.audio.ctx.resume(); this.fight = null; this.showEquipment(); }),
+        this.item("Quit to Title", () => { void this.audio.ctx.resume(); this.fight = null; this.showTitle(); }),
+      ),
+    );
+    this.mount("fight", el, resume);
+  }
+
+  private showPauseAgain() {
+    const idx = this.nav?.index ?? 0;
+    if (this.fight) this.fight.debug.paused = false;
+    this.showPause();
+    this.nav?.select(idx);
+  }
+
+  private showResults(o: FightOutcome) {
+    this.input.enabled = false;
+    const won = o.result === "victory";
+    const t = `${Math.floor(o.time / 60)}:${(o.time % 60).toFixed(2).padStart(5, "0")}`;
+    const el = h("div", { class: `screen results ${won ? "won" : "lost"}` },
+      this.title(won ? `${this.boss?.name ?? "Boss"} Defeated` : "Defeated"),
+      h("div", { class: "stats" },
+        h("div", {}, h("span", {}, "Time"), h("b", {}, t)),
+        h("div", {}, h("span", {}, "Hits taken"), h("b", {}, String(o.hitsTaken))),
+      ),
+      h("nav", { class: "menu" },
+        this.item(won ? "Fight Again" : "Retry", () => this.boss && void this.startFight(this.boss)),
+        this.item("Change Equipment", () => { this.fight = null; this.showEquipment(); }),
+        this.item("Choose Another Boss", () => { this.fight = null; this.showBosses(); }),
+        this.item("Quit to Title", () => { this.fight = null; this.showTitle(); }),
+      ),
+    );
+    // let the final moment render behind the results panel
+    setTimeout(() => this.mount("fight", el, () => { this.fight = null; this.showBosses(); }), won ? 1200 : 300);
+  }
+
+  // ---- controls
+
+  showControls(back: () => void) {
+    const b = this.input.bindings;
+    const rows = ACTIONS.map((a) => {
+      const keyBtn = h("button", { class: "bind", "data-nav": true, "data-row": true, onclick: () => this.capture(a.name, "key", back) },
+        b[a.name].keys.map(keyLabel).join(" / ") || "—");
+      const padBtn = h("button", { class: "bind", "data-nav": true, "data-row": true, onclick: () => this.capture(a.name, "pad", back) },
+        b[a.name].pad.map(padLabel).join(" / ") || "—");
+      return h("div", { class: "bind-row" }, h("span", { class: "bind-name" }, a.label), keyBtn, padBtn);
+    });
+    const el = h("div", { class: "screen controls" },
+      this.title("Controls"),
+      h("div", { class: "bind-table" },
+        h("div", { class: "bind-row head" }, h("span", {}, ""), h("span", {}, "Keyboard / Mouse"), h("span", {}, "Gamepad")),
+        rows,
+      ),
+      h("p", { class: "hint" }, "Select a binding and press the new key or button. Esc cancels."),
+      h("nav", { class: "menu row" },
+        this.item("Reset Defaults", () => { this.input.setBindings(defaultBindings()); this.showControls(back); }),
+        this.item("Back", back),
+      ),
+    );
+    this.mount(this.screen, el, back);
+  }
+
+  private capture(action: ActionName, kind: "key" | "pad", back: () => void) {
+    const idx = this.nav?.index ?? 0;
+    const overlay = h("div", { class: "capture" }, h("div", {}, kind === "key" ? "Press a key or mouse button…" : "Press a gamepad button…"), h("small", {}, "Esc to cancel"));
+    this.ui.append(overlay);
+    const done = () => {
+      overlay.remove();
+      NavHub.capture = null;
+      NavHub.padCapture = null;
+      this.showControls(back);
+      this.nav?.select(idx);
+    };
+    const assign = (apply: (b: Bindings) => void) => {
+      const b: Bindings = structuredClone(this.input.bindings);
+      apply(b);
+      this.input.setBindings(b);
+      this.uiSound("ui_button_confirm");
+      done();
+    };
+    const onKey = (code: string) => {
+      if (code.startsWith("Mouse")) NavHub.swallowMouseUp = true;
+      if (code === "Escape" && action !== "pause") return done();
+      if (kind !== "key") {
+        if (code.startsWith("Mouse")) NavHub.capture = onKey; // keep waiting for a gamepad button
+        else done();
+        return;
+      }
+      assign((b) => {
+        // a key can only drive one action: remove it elsewhere
+        for (const a of ACTIONS) b[a.name].keys = b[a.name].keys.filter((k) => k !== code);
+        b[action].keys = [code];
+      });
+    };
+    NavHub.capture = onKey;
+    if (kind === "pad") {
+      NavHub.padCapture = (btn) => assign((b) => {
+        for (const a of ACTIONS) b[a.name].pad = b[a.name].pad.filter((x) => x !== btn);
+        b[action].pad = [btn];
+      });
+    }
+  }
+
+  // ---- audio
+
+  showAudio(back: () => void) {
+    const v = loadVolumesSafe(this.audio);
+    const stepper = (label: string, key: "master" | "sfx" | "music") => {
+      const el = h("button", { class: "equip-stepper", "data-nav": true, "data-adjust": true },
+        h("span", { class: "name" }, label), h("span", { class: "value" }, "‹ ", String(Math.round(v[key] * 10)), " ›"));
+      const set = (d: number) => {
+        v[key] = Math.min(1, Math.max(0, Math.round((v[key] + d) * 10) / 10));
+        this.audio.setVolumes(v);
+        const idx = this.nav?.index ?? 0;
+        this.showAudio(back);
+        this.nav?.select(idx);
+        this.uiSound("ui_change_selection");
+      };
+      el.addEventListener("navleft", () => set(-0.1));
+      el.addEventListener("navright", () => set(0.1));
+      el.addEventListener("click", () => set(v[key] >= 1 ? -1 : 0.1));
+      return el;
+    };
+    const el = h("div", { class: "screen audio" },
+      this.title("Audio"),
+      h("div", { class: "audio-list" }, stepper("Master Volume", "master"), stepper("Sound Volume", "sfx"), stepper("Music Volume", "music")),
+      h("nav", { class: "menu" }, this.item("Back", back)),
+    );
+    this.mount(this.screen, el, back);
+  }
+
+  // ---- debug readout
+
+  private updateInfo() {
+    const f = this.fight;
+    if (!f || !this.showInfo) {
+      this.infoEl.textContent = "";
+      return;
+    }
+    const hero = f.hero;
+    const c = hero.cState;
+    const d = hero.debugInfo();
+    const flags = Object.entries(c).filter(([, val]) => val === true).map(([k]) => k);
+    const fmt = (n: number) => (n >= 0 ? " " : "") + n.toFixed(2);
+    this.infoEl.textContent = [
+      `state     ${hero.hero_state}`,
+      `anim      ${hero.animCtrl.animator.currentClip?.name ?? "-"} [${hero.animCtrl.animator.previousFrame}]`,
+      `pos       ${fmt(hero.body.x)} ${fmt(hero.body.y)}`,
+      `vel       ${fmt(hero.body.vx)} ${fmt(hero.body.vy)}`,
+      `hp ${hero.playerData.health}+${hero.playerData.healthBlue}  soul ${hero.playerData.MPCharge}+${hero.playerData.MPReserve}`,
+      `dash cd   ${d.dashCooldown.toFixed(2)}  shade cd ${d.shadowDashCooldown.toFixed(2)}`,
+      ...f.enemies.filter((e) => e.health).map((e) => `${e.name}: ${e.health!.hp} hp`),
+      "",
+      ...flags.map((fl) => `  ${fl}`),
+      "",
+      `${f.stats().fps.toFixed(0)} fps · F1 hides`,
+    ].join("\n");
+  }
+}
+
+function loadVolumesSafe(_a: AudioSystem) {
+  try {
+    const raw = localStorage.getItem("hkbt.volume.v1");
+    if (raw) return { master: 1, sfx: 1, music: 0.8, ...JSON.parse(raw) };
+  } catch {
+    /* storage unavailable */
+  }
+  return { master: 1, sfx: 1, music: 0.8 };
+}
+
+export { type Screen };

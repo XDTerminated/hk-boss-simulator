@@ -1,0 +1,7 @@
+node_modules/
+dist/
+__pycache__/
+
+# Extracted game data — Team Cherry's copyrighted assets, generated locally from your own install.
+public/extracted/
+reference/

@@ -1,0 +1,286 @@
+/* Hollow Knight–style UI. Fonts and ornaments come from public/extracted/ui (see fonts.css); fallbacks are serif. */
+
+:root {
+  --bg: #000;
+  --text: rgba(255, 255, 255, 0.92);
+  --muted: rgba(255, 255, 255, 0.55);
+  --dim: rgba(255, 255, 255, 0.3);
+  --gold: #e7d9a8;
+  --title-font: "Trajan Pro", "TrajanPro", "Trajan Pro 3", "Cinzel", "Times New Roman", serif;
+  --body-font: "Perpetua", "Perpetua Titling MT", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 18px/1.4 var(--body-font);
+  overflow: hidden;
+  user-select: none;
+}
+
+#view { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+
+#ui {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#ui[hidden] { display: none; }
+
+.screen {
+  width: min(1200px, 100vw);
+  max-height: 100vh;
+  overflow-y: auto;
+  padding: 32px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  animation: fadein 0.35s ease-out;
+  scrollbar-width: none;
+}
+.screen::-webkit-scrollbar { display: none; }
+
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+
+/* pause / results float over the frozen fight */
+.screen.pause, .screen.results {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.82) 0%, rgba(0, 0, 0, 0.6) 70%);
+  width: 100vw;
+  height: 100vh;
+  justify-content: center;
+}
+
+.title-block { display: flex; flex-direction: column; align-items: center; margin-bottom: 6px; }
+h1 {
+  font: 700 40px/1.1 var(--title-font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin: 0;
+  color: #fff;
+  text-align: center;
+}
+.fleur.top {
+  width: 420px;
+  max-width: 80vw;
+  height: 46px;
+  margin-top: 6px;
+  background: url("/extracted/ui/menu/menu_top_fleur.png") center / contain no-repeat;
+}
+
+h2 {
+  font: 400 15px/1 var(--title-font);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 18px 0 8px;
+  text-align: center;
+}
+
+/* ---------- menu items with fleur pointers ---------- */
+.menu { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-top: 10px; }
+.menu.row { flex-direction: row; gap: 28px; }
+
+.menu-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font: 400 24px/1.6 var(--title-font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  padding: 0 6px;
+  transition: color 0.15s;
+}
+.menu-item .sub { font: 15px var(--body-font); text-transform: none; color: var(--dim); }
+.menu-item.selected, .menu-item:focus-visible { color: #fff; outline: none; }
+.pointer {
+  width: 30px;
+  height: 22px;
+  opacity: 0;
+  transition: opacity 0.18s, transform 0.18s;
+  background: url("/extracted/ui/menu/menu_pointer.png") center / contain no-repeat;
+}
+/* the cursor sprite points left: the left-hand pointer is mirrored */
+.pointer.left { transform: scaleX(-1) translateX(6px); }
+.pointer.right { transform: translateX(6px); }
+.selected > .pointer { opacity: 1; }
+.selected > .pointer.left { transform: scaleX(-1) translateX(0); }
+.selected > .pointer.right { transform: translateX(0); }
+
+/* ---------- title screen ---------- */
+.title-screen { justify-content: center; height: 100vh; }
+.logo {
+  width: min(900px, 90vw);
+  height: 300px;
+  background: url("/extracted/ui/menu/title_logo.png") center / contain no-repeat;
+}
+.subtitle { font: 400 22px var(--title-font); letter-spacing: 0.4em; text-transform: uppercase; color: var(--muted); margin: -10px 0 28px; }
+
+/* ---------- equipment ---------- */
+.equip-grid { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 28px; width: 100%; align-items: start; }
+@media (max-width: 900px) { .equip-grid { grid-template-columns: 1fr; } }
+.equip-grid section { display: flex; flex-direction: column; gap: 4px; }
+
+.equip-toggle, .equip-stepper {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: var(--muted);
+  font: 18px var(--body-font);
+  padding: 5px 10px;
+  cursor: pointer;
+  text-align: left;
+}
+.equip-toggle .name, .equip-stepper .name { flex: 1; }
+.equip-toggle .state { font-size: 14px; color: var(--dim); }
+.equip-toggle.on { color: var(--text); }
+.equip-toggle.on .state { color: var(--gold); }
+.equip-toggle.off .icon { opacity: 0.35; filter: grayscale(1); }
+.equip-stepper .value { color: var(--text); font-family: var(--title-font); font-size: 15px; letter-spacing: 0.04em; }
+.equip-toggle.selected, .equip-stepper.selected, .bind.selected, .boss-card.selected, .charm.selected {
+  border-color: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+  outline: none;
+}
+.icon { width: 34px; height: 34px; object-fit: contain; flex: none; }
+.icon-missing {
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--dim); border-radius: 50%; font: 11px var(--title-font); color: var(--muted);
+}
+.hint { font-size: 14px; color: var(--dim); text-align: center; }
+
+.charms-section .notches { text-align: center; font: 15px var(--title-font); letter-spacing: 0.06em; }
+.charms-section .notches.over { color: #d88cd8; }
+.overcharmed { font-family: var(--body-font); }
+.equipped-list { text-align: center; font-size: 15px; color: var(--muted); min-height: 1.4em; }
+.charm-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin-top: 6px; }
+.charm {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 6px 2px 4px;
+  cursor: pointer;
+}
+.charm .icon { width: 48px; height: 48px; opacity: 0.5; transition: opacity 0.15s, transform 0.15s; }
+.charm.on .icon { opacity: 1; transform: scale(1.06); filter: drop-shadow(0 0 6px rgba(255, 245, 200, 0.55)); }
+.charm.on { background: rgba(231, 217, 168, 0.1); }
+.charm.unimpl .icon { filter: grayscale(0.85) brightness(0.7); }
+.charm.unimpl.on .icon { filter: grayscale(0.85) brightness(0.9) drop-shadow(0 0 6px rgba(255, 245, 200, 0.4)); }
+.charm .cost { font-size: 8px; letter-spacing: 1px; color: var(--muted); }
+.charm.on .cost { color: var(--gold); }
+
+/* ---------- boss select ---------- */
+.boss-list { display: flex; flex-direction: column; gap: 10px; width: min(760px, 100%); }
+.boss-card {
+  display: flex; gap: 18px; align-items: center;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  padding: 12px 16px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.portrait { width: 96px; height: 96px; display: flex; align-items: center; justify-content: center; flex: none; }
+.portrait img, .portrait .icon { width: 96px; height: 96px; object-fit: contain; }
+.boss-name { font: 400 24px var(--title-font); letter-spacing: 0.06em; text-transform: uppercase; }
+.boss-area { font-size: 15px; color: var(--gold); margin-bottom: 4px; }
+.boss-desc { font-size: 16px; color: var(--muted); }
+
+/* ---------- results ---------- */
+.stats { display: flex; gap: 48px; margin: 8px 0 12px; }
+.stats div { display: flex; flex-direction: column; align-items: center; }
+.stats span { font: 13px var(--title-font); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.stats b { font: 400 30px var(--title-font); }
+.results.lost h1 { color: #e8e8e8; }
+
+/* ---------- controls ---------- */
+.bind-table { display: flex; flex-direction: column; gap: 4px; width: min(680px, 100%); }
+.bind-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 10px; align-items: center; }
+.bind-row.head span { font: 13px var(--title-font); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); text-align: center; }
+.bind-name { font: 18px var(--body-font); }
+.bind {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: var(--text);
+  font: 15px var(--title-font);
+  letter-spacing: 0.04em;
+  padding: 6px;
+  cursor: pointer;
+}
+.capture {
+  position: fixed; inset: 0; z-index: 5;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  background: rgba(0, 0, 0, 0.85);
+  font: 28px var(--title-font); letter-spacing: 0.06em;
+}
+.capture small { font: 15px var(--body-font); color: var(--muted); }
+
+.audio-list { display: flex; flex-direction: column; gap: 6px; width: min(420px, 100%); }
+
+.loading-text { font: 22px var(--title-font); letter-spacing: 0.3em; text-transform: uppercase; color: var(--muted); }
+.error-text { color: #f88; max-width: 700px; white-space: pre-wrap; }
+
+#info {
+  position: fixed;
+  bottom: 12px;
+  left: 12px;
+  margin: 0;
+  padding: 8px 10px;
+  background: rgba(10, 12, 18, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  font: 12px/1.4 ui-monospace, Consolas, monospace;
+  color: #d6dbe6;
+  white-space: pre;
+  pointer-events: none;
+}
+#info:empty { display: none; }
+
+#error {
+  position: fixed; inset: 0;
+  display: grid; place-items: center;
+  padding: 24px;
+  background: #000;
+  white-space: pre-wrap;
+  font: 14px/1.5 ui-monospace, monospace;
+}
+#error[hidden] { display: none; }
+
+/* ---------- boss title (AreaTitleController) ---------- */
+.boss-title {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 18vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  color: #fff;
+  text-shadow: 0 0 18px rgba(0, 0, 0, 0.9);
+  animation: titlein 1.2s ease-out;
+  transition: opacity 1.2s;
+}
+.boss-title.out { opacity: 0; }
+.boss-title .super, .boss-title .sub { font: 400 28px var(--title-font); letter-spacing: 0.2em; text-transform: uppercase; }
+.boss-title .main { font: 700 82px/1 var(--title-font); letter-spacing: 0.06em; text-transform: uppercase; }
+@keyframes titlein { from { opacity: 0; letter-spacing: 0.3em; } to { opacity: 1; } }

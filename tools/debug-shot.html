@@ -1,0 +1,77 @@
+<!doctype html>
+<html><head><meta charset="UTF-8" /><link rel="stylesheet" href="/extracted/ui/fonts/fonts.css" /><link rel="stylesheet" href="/src/style.css" /></head>
+<body>
+<canvas id="view"></canvas><div id="ui" hidden></div><pre id="info"></pre><div id="error" hidden></div>
+<script type="module">
+  // Dev-only screenshot harness.
+  //   ?boss=gruz_mother&ops=adv:30,down:KeyX,adv:3,up:KeyX&info=1
+  //   ?screen=equipment   (menus)
+  const q = new URLSearchParams(location.search);
+  window.addEventListener("game-ready", async () => {
+    const app = window.app;
+    if (q.get("screen") === "equipment") app.showEquipment();
+    if (q.get("screen") === "bosses") app.showBosses();
+    if (q.get("screen") === "controls") app.showControls(() => {});
+    for (const op of (q.get("uiops") || "").split(",").filter(Boolean)) {
+      const [kind, arg] = op.split(":");
+      if (kind === "clickbind") document.querySelectorAll(".bind")[Number(arg)].click();
+      if (kind === "mouse") {
+        const b = Number(arg);
+        const target = document.querySelector(".capture") ?? document.body;
+        target.dispatchEvent(new MouseEvent("mousedown", { button: b, bubbles: true, cancelable: true }));
+        target.dispatchEvent(new MouseEvent("mouseup", { button: b, bubbles: true, cancelable: true }));
+        target.dispatchEvent(new MouseEvent("click", { button: b, bubbles: true, cancelable: true }));
+      }
+      if (kind === "wait") await new Promise((r) => setTimeout(r, Number(arg)));
+      if (kind === "dump") { const pre = document.createElement("pre"); pre.id = "dump"; pre.textContent = localStorage.getItem("hkbt.bindings.v1") + " | capture=" + (!!window.NavHubDebug); document.body.append(pre); }
+    }
+    const bossId = q.get("boss");
+    if (!bossId) return;
+    const { BOSSES } = await import("/src/bosses/registry.ts");
+    if (q.get("info")) app.showInfo = true;
+    await app.startFight(BOSSES.find((b) => b.id === bossId));
+    const f = app.fight;
+    f.debug.paused = true;
+    for (const op of (q.get("ops") || "").split(",").filter(Boolean)) {
+      const [kind, arg] = op.split(":");
+      if (kind === "down") window.dispatchEvent(new KeyboardEvent("keydown", { code: arg }));
+      if (kind === "up") window.dispatchEvent(new KeyboardEvent("keyup", { code: arg }));
+      if (kind === "adv") f.advance(Number(arg));
+      if (kind === "hp") f.hero.playerData.health = Number(arg);
+      if (kind === "soul") f.hero.playerData.MPCharge = Number(arg);
+      if (kind === "kill") {
+        const w = f.enemies[0];
+        for (let i = 0; i < 400; i++) {
+          const targets = (w.graph?.objects ?? []).filter((o) => o.health && !o.health.isDead && o.activeInHierarchy && (arg === "all" || o.name === arg));
+          if (!targets.length) break;
+          for (const t of targets) t.health.Hit({ source: { x: t.x - 1, y: t.y }, attackType: 0, circleDirection: false, damageDealt: 100, direction: 0, ignoreInvulnerable: true, magnitudeMultiplier: 1, multiplier: 1 });
+          f.advance(30);
+        }
+      }
+      if (kind === "film") {
+        // film:count:stepFrames — grid of crops around the Knight, one per step
+        const [count, stepN] = arg.split("/").map(Number);
+        const cv = document.getElementById("view");
+        const cw = 320, ch = 260, cols = 6;
+        const grid = document.createElement("canvas");
+        grid.width = cw * cols; grid.height = ch * Math.ceil(count / cols);
+        const g = grid.getContext("2d");
+        for (let i = 0; i < count; i++) {
+          f.advance(stepN);
+          f.renderNow();
+          app.hudDraw?.();
+          const v = f.view, hx = v.width / 2 + (f.hero.body.x - v.x) * v.ppu, hy = v.height / 2 - (f.hero.body.y - v.y) * v.ppu;
+          g.drawImage(cv, hx - cw / 2, hy - ch / 2, cw, ch, (i % cols) * cw, Math.floor(i / cols) * ch, cw, ch);
+          g.fillStyle = "#ff0"; g.font = "16px monospace";
+          g.fillText(`${i * stepN}f ${f.hero.animCtrl.animator.currentClip?.name}[${f.hero.animCtrl.animator.previousFrame}] ${f.hero.hero_state}`, (i % cols) * cw + 4, Math.floor(i / cols) * ch + 18);
+        }
+        grid.style.cssText = "position:fixed;left:0;top:0;z-index:99;background:#000";
+        document.body.append(grid);
+        app.fight = null;
+      }
+      if (kind === "tp") { const [x, y] = arg.split("/").map(Number); f.hero.body.x = f.hero.body.prevX = x; f.hero.body.y = f.hero.body.prevY = y; }
+    }
+  });
+  await import("/src/main.ts");
+</script>
+</body></html>

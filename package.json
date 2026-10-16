@@ -1,0 +1,20 @@
+{
+  "name": "hk-boss-trainer",
+  "version": "1.0.0",
+  "description": "Hollow Knight boss practice in the browser",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "typecheck": "tsc",
+    "test": "tsx tools/sim-test.ts",
+    "test:spells": "tsx tools/spell-test.ts",
+    "test:gruz": "tsx tools/gruz-test.ts"
+  },
+  "type": "module",
+  "devDependencies": {
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4"
+  },
+  "private": true
+}
