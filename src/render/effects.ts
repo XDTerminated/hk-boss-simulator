@@ -91,7 +91,7 @@ export class Effects {
 
   deathSplat(pos: Vec2) {
     // EnemyDeathEffects (Infected): death wave ×1.25 + blood
-    this.fight.fx.play("Death Wave Infected", pos.x, pos.y, { sx: 1.25, sy: 1.25 });
+    this.fight.fx.wave(pos.x, pos.y, 1);
     this.particles("blood", pos, 10, 10, 20, 0, 360);
   }
 
@@ -99,13 +99,14 @@ export class Effects {
   spawn(prefab: string, pos: Vec2, rot: number, _z: number) {
     // prefabs whose animation exists in the shared hit-effects library: use the real art
     if (prefab === "Slam Effect") return this.fight.fx.play("Slam", pos.x, pos.y, { rot: (rot * Math.PI) / 180, sx: 1.5, sy: 1.5 });
-    if (prefab === "Death Wave Infected R") return this.fight.fx.play("Death Wave Infected", pos.x, pos.y, { sx: 3, sy: 3 });
+    if (prefab === "Death Wave Infected R") return this.fight.fx.wave(pos.x, pos.y, 1);
     const map: Record<string, [string, number, number]> = {
       "Slam Effect": ["slam", 0.25, 1],
       "Dust Impact Med": ["dust", 0.5, 1],
       "Death Wave Infected R": ["wave", 0.6, 3],
       "Death Explode Boss": ["explode", 0.7, 2],
       "Death Puff Boss": ["puff", 3.5, 1.5],
+      "Death Puff Med": ["puff", 1.2, 0.8],
     };
     const m = map[prefab];
     if (m) this.flashes.push({ x: pos.x, y: pos.y, t: 0, max: m[1], kind: m[0], rot, scale: m[2] });

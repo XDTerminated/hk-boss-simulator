@@ -784,20 +784,41 @@ registerAction("SetAudioClip", class extends Action {
     const go = this.ownerTarget();
     const clip = this.raw<ObjRef | null>("audioClip");
     if (go) {
-      const wasPlaying = !!go.audioHandle;
-      go.audioClip = clip?.name ?? null;
-      if (wasPlaying) host(this).playSource(go);
+      // AudioSource.clip = x: assigning a different clip stops a playing source; it doesn't start one
+      const name = clip?.name ?? null;
+      if (name !== go.audioClip && go.audioHandle) host(this).stopSource(go);
+      go.audioClip = name;
     }
     this.finish();
   }
 });
 
 registerAction("AudioPlayerOneShotSingle", class extends Action {
+  private timer = 0;
   onEnter() {
+    this.timer = 0;
+    if (this.get<number>("delay", 0) === 0) {
+      this.play();
+      this.finish();
+    }
+  }
+  onUpdate() {
+    const delay = this.get<number>("delay", 0);
+    if (delay <= 0) return;
+    if (this.timer < delay) {
+      this.timer += Time.deltaTime;
+      return;
+    }
+    this.play();
+    this.finish();
+  }
+  private play() {
+    // nothing without a spawn point; AudioSource.volume clamps to [0, 1]
     const clip = this.raw<ObjRef | null>("audioClip");
     const at = this.goParam("spawnPoint");
-    if (clip?.name) host(this).playClip(clip.name, this.get<number>("volume", 1), rand(this.get("pitchMin", 1), this.get("pitchMax", 1)), at ? { x: at.x, y: at.y } : undefined);
-    this.finish();
+    if (!at || !clip?.name) return;
+    const vol = Math.min(1, Math.max(0, this.get<number>("volume", 1)));
+    host(this).playClip(clip.name, vol, rand(this.get("pitchMin", 1), this.get("pitchMax", 1)), { x: at.x, y: at.y });
   }
 });
 

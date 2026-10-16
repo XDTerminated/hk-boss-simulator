@@ -86,6 +86,9 @@ game speed (1×, 0.5×, 0.25×) and hitbox toggles.
 | Enemy health | `HealthManager`, `Recoil`, `SpriteFlash`, `InfectedEnemyEffects` and `EnemyDeathEffects` ports |
 | Rooms | `tools/export_scene.py`: tile-map edge colliders, every sprite with its world transform, depth and sorting, drawn through the game's perspective camera (FOV 24°, z −38.1) |
 | Timing | Unity frame order: FixedUpdate at 50 Hz, then physics, collision and trigger callbacks, then input, Update, coroutines and LateUpdate animators. `Time.timeScale` hit-stop (`GameManager.FreezeMoment`) is included |
+| Camera | `CameraTarget` + `CameraController` ported (SmoothDamp, facing lookahead, dash offset, look up/down, lock areas, `ForceCameraAspect`) ([src/render/camera.ts](src/render/camera.ts)) |
+| Look | The scene camera's post-processing: `ColorCorrectionCurves` (the room's curves and saturation), `BloomOptimized`, the blur plane behind the play area, and the Knight's HeroLight and vignette with their FSM tweens ([src/render/post.ts](src/render/post.ts), [src/render/knightFx.ts](src/render/knightFx.ts)) |
+| HUD | Layout read from the game's HUD prefab; soul vessels refill the orb as the HUD's "Vessel Drain" FSM does |
 
 Behaviour the port keeps from the original code:
 
@@ -114,6 +117,9 @@ tools/        extraction (UnityPy), FSM decoder/printer, headless tests, screens
 - Charms: Defender's Crest, Flukenest, Thorns of Agony, Spore Shroom, Glowing Womb, Nailmaster's Glory, Shape of
   Unn (partial), Hiveblood, Dream Wielder, Grubberfly's Elegy, Kingsoul, Dreamshield, Weaversong, Carefree Melody.
 - Nail arts, Crystal Heart, dream nail.
-- Particle systems and some impact effects are procedural stand-ins, not the game's particle art.
+- Particle systems (blood, rocks, dust, steam) are procedural stand-ins, not the game's particle art.
+- Physics is a custom swept-AABB solver, not Box2D. Positions, speeds and timings match the game, but contact
+  resolution in corner cases (several bodies pushing on each other) can differ slightly.
+- The HUD low-health vignette and the geo counter.
 - The Godhome (Hall of Gods) version of the fight.
 - The boss-title card is drawn with the game's fonts, not its animated title prefab.

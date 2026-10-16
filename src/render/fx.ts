@@ -17,11 +17,15 @@ interface Tk2dFx {
 /** Hit Crack: Animator clip "hit_crack_simple" decoded from the game (3 sprites, scale + alpha curves). */
 interface CrackFx { kind: "crack"; x: number; y: number; rot: number; t: number }
 
-type Fx = Tk2dFx | CrackFx;
+/** WaveEffectControl (e.g. "Death Wave Infected R"): scale (1 + 4·timer), alpha 1 − timer. */
+interface WaveFx { kind: "wave"; x: number; y: number; timer: number; accel: number; fixedAcc: number; scale: number }
+
+type Fx = Tk2dFx | CrackFx | WaveFx;
 
 export class FxLayer {
   private list: Fx[] = [];
   private crack: { img: HTMLImageElement[]; meta: { w: number; h: number; ppu: number }[] } | null = null;
+  private waveImg: { img: HTMLImageElement; w: number; h: number; ppu: number } | null = null;
 
   constructor(readonly lib: SpriteLibrary | null) {}
 
@@ -33,6 +37,17 @@ export class FxLayer {
     } catch {
       this.crack = null;
     }
+    try {
+      const m = await (await fetch("/extracted/effects/death_wave.json")).json();
+      this.waveImg = { img: await loadImage("/extracted/effects/death_wave.png"), w: m.w, h: m.h, ppu: m.ppu };
+    } catch {
+      this.waveImg = null;
+    }
+  }
+
+  /** Spawn a WaveEffectControl object (accelStart 3); `scale` = the spawned prefab's localScale. */
+  wave(x: number, y: number, scale = 1) {
+    this.list.push({ kind: "wave", x, y, timer: 0, accel: 3, fixedAcc: 0, scale });
   }
 
   /** Spawn a tk2d effect clip from the hit-effects library. */
@@ -83,24 +98,48 @@ export class FxLayer {
         f.t += dt;
         continue;
       }
+      if (f.kind === "wave") {
+        f.timer += dt * f.accel;
+        // FixedUpdate: accel *= 0.95 (min 0.5), at 50 Hz
+        f.fixedAcc += dt;
+        while (f.fixedAcc >= 0.02) {
+          f.fixedAcc -= 0.02;
+          f.accel = Math.max(0.5, f.accel * 0.95);
+        }
+        continue;
+      }
       f.x += f.vx * dt;
       f.y += f.vy * dt;
       f.anim.update(dt);
     }
-    this.list = this.list.filter((f) => (f.kind === "crack" ? f.t < 0.25 : f.anim.playing));
+    this.list = this.list.filter((f) => (f.kind === "crack" ? f.t < 0.25 : f.kind === "wave" ? f.timer <= 1 : f.anim.playing));
   }
 
   draw(v: View) {
     const ctx = v.ctx;
     for (const f of this.list) {
-      v.setDepth(f.kind === "crack" ? -0.03 : f.z);
+      v.setDepth(f.kind === "crack" ? -0.03 : f.kind === "wave" ? 0.1 : f.z);
       if (f.kind === "crack") this.drawCrack(ctx, f);
+      else if (f.kind === "wave") this.drawWave(ctx, f);
       else {
         const rot = f.faceVelocity ? Math.atan2(f.vy, f.vx) : f.rot;
         const fx: SpriteFx | undefined = f.color ? { color: f.color } : undefined;
         f.lib.draw(ctx, f.anim.spriteFrame, f.x, f.y, f.sx, f.sy, 1, fx, rot);
       }
     }
+  }
+
+  private drawWave(ctx: CanvasRenderingContext2D, f: WaveFx) {
+    const w = this.waveImg;
+    if (!w) return;
+    const s = (1 + f.timer * 4) * f.scale;
+    const ww = (w.w / w.ppu) * s, hh = (w.h / w.ppu) * s;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - f.timer);
+    ctx.translate(f.x, f.y);
+    ctx.scale(1, -1);
+    ctx.drawImage(w.img, -ww / 2, -hh / 2, ww, hh);
+    ctx.restore();
   }
 
   private drawCrack(ctx: CanvasRenderingContext2D, f: CrackFx) {

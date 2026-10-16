@@ -64,9 +64,9 @@ const dummy = (f: Fight, name: string) => f.enemies.find((e) => e.name === name)
   const hp0 = d.health!.hp;
   run(1, ["cast"]); run(2);
   let maxX = 0, frames = 0;
-  for (let i = 0; i < 60; i++) { run(1); for (const fb of h.spells!.fireballs) maxX = Math.max(maxX, fb.x); if (h.spells!.state !== "Inactive") frames++; }
+  for (let i = 0; i < 60; i++) { run(1); for (const fb of h.spells!.fireballs) if (fb.hitActive) maxX = Math.max(maxX, fb.x); if (h.spells!.state !== "Inactive") frames++; }
   check("vengeful spirit deals 15", hp0 - d.health!.hp === 15, `dmg=${hp0 - d.health!.hp} mp=${pd.MPCharge}`);
-  check("fireball travels ~18u", maxX - 2 > 15 && maxX - 2 < 22, `travel=${(maxX - 2).toFixed(1)} cast frames=${frames}`);
+  check("fireball damaging range ~18u", maxX - 2 > 15 && maxX - 2 < 22, `travel=${(maxX - 2).toFixed(1)} cast frames=${frames}`);
 }
 // quake from the air
 {
@@ -93,6 +93,53 @@ const dummy = (f: Fight, name: string) => f.enemies.find((e) => e.name === name)
   // 13 per hit; hit count is bounded by the 0.4s hit-box window and HealthManager's 0.2s evasion
   const dmg = hp0 - d.health!.hp;
   check("howling wraiths multi-hit (13 each)", dmg % 13 === 0 && dmg >= 26, `dmg=${dmg} (${dmg / 13} hits)`);
+}
+// soul vessels refill the orb 1 s after soul is spent (HUD "Vessel Drain" FSM, 1 MP per frame)
+{
+  const { run, h, pd } = setup();
+  pd.MPReserveMax = 66; pd.MPCharge = 99; pd.MPReserve = 66;
+  h.body.x = h.body.prevX = 40; h.FaceRight();
+  run(1, ["cast"]);
+  let n = 0;
+  while (pd.MPCharge === 99 && n++ < 60) run(1);
+  run(57); // 0.95 s after the cast took 33 soul
+  const before = pd.MPCharge;
+  run(6);
+  const started = pd.MPCharge;
+  run(60);
+  check("vessels drain into the orb after 1s", before === 66 && started > 66 && pd.MPCharge === 99 && pd.MPReserve === 33, `0.95s ${before}, 1.05s ${started}, 2s ${pd.MPCharge} reserve=${pd.MPReserve}`);
+}
+// Spell Twister lowers spell cost to 24 but focus still needs 33
+{
+  const { run, pd } = setup(1, [33]);
+  pd.MPCharge = 30; pd.health = 3;
+  run(1, ["cast"]); run(40, ["cast"]);
+  check("twister: focus still needs 33 soul", pd.health === 3 && pd.MPCharge === 30, `hp=${pd.health} mp=${pd.MPCharge}`);
+}
+// Fury of the Fallen: active one frame after a hit leaves 1 mask; slashes use the " F" clips and x1.75 damage
+{
+  const { f, run, h, pd } = setup(1, [6]);
+  pd.health = 2;
+  h.TakeDamage(null, 1, 1, 1);
+  const immediate = h.furyActive;
+  run(2);
+  run(120);
+  const d = dummy(f, "dummy ground");
+  h.body.x = h.body.prevX = 4.5; h.body.y = h.body.prevY = 0.75; h.FaceRight();
+  const hp0 = d.health!.hp;
+  run(1, ["attack"]); run(20);
+  const dmg = hp0 - d.health!.hp;
+  check("fury activates after the hit (x1.75)", !immediate && h.furyActive && dmg === Math.round(pd.nailDamage * 1.75), `active=${h.furyActive} dmg=${dmg} clip=${h.slashes.Slash.anim.currentClip?.name}`);
+}
+// Shade Soul: speed 45, spawned 0.7 ahead
+{
+  const { run, h, pd } = setup(2);
+  pd.MPCharge = 99;
+  h.body.x = h.body.prevX = 2; h.FaceRight();
+  run(1, ["cast"]); run(2);
+  let vx = 0, x0 = NaN;
+  for (let i = 0; i < 30 && isNaN(x0); i++) { run(1); const fb = h.spells!.fireballs[0]; if (fb) { vx = fb.vx; x0 = fb.x; } }
+  check("shade soul speed 45", vx === 45, `vx=${vx} spawn dx=${(x0 - h.body.x).toFixed(2)}`);
 }
 console.log(results.join("\n"));
 process.exit(0);

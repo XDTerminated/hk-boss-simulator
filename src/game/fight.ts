@@ -13,7 +13,12 @@ import { KNIGHT_BODY } from "../hero/constants";
 import { HeroController, type HeroEvent } from "../hero/heroController";
 import type { NailSlash } from "../hero/nailSlash";
 import { SpellControl } from "../hero/spells";
+import { HEADLESS } from "../engine/assets";
+import { GameCamera, type HeroCamState } from "../render/camera";
 import { FxLayer } from "../render/fx";
+import { KnightFx } from "../render/knightFx";
+import { FramePipeline, type Viewport } from "../render/pipeline";
+import type { LookCarrier, SceneLook } from "../render/sceneLook";
 import { type Drawable, sortDrawables, View } from "../render/view";
 import type { Loadout } from "./loadout";
 
@@ -24,6 +29,8 @@ export interface Enemy {
   /** Spell / generic damage routing without a per-swing limit. */
   damageTarget?(c: Collider, hit: Omit<HitInstance, "source"> & { source: Vec2 }): void;
   clearSlash?(s: NailSlash): void;
+  /** Called after every body (including the Knight) has stepped this FixedUpdate. */
+  afterPhysics?(): void;
   isBoss?: boolean;
   /** Colliders the nail/spells can hit (layer 11). */
   hurtColliders(): Collider[];
@@ -80,6 +87,15 @@ export class Fight {
   renderAlpha = 1;
   /** Hit cracks, ghost slashes, slash impacts… */
   readonly fx: FxLayer;
+  /** CameraTarget + CameraController port (advanced in Update/LateUpdate with scaled time). */
+  readonly camera: GameCamera;
+  /** Knight/HeroLight + Knight/Vignette. */
+  readonly knightFx = new KnightFx();
+  /** Camera viewport inside the visible canvas (ForceCameraAspect), set each render. */
+  viewport: Viewport | null = null;
+  private look: SceneLook | undefined;
+  private pipeline: FramePipeline | null = null;
+  private outCtx: CanvasRenderingContext2D;
 
   private acc = 0;
   private stepFrames = 0;
@@ -101,6 +117,7 @@ export class Fight {
     hitFx: FxLayer | null = null,
   ) {
     this.fx = hitFx ?? new FxLayer(null);
+    this.outCtx = ctx;
     this.view = new View(ctx);
     this.world = arena.world;
     Time.timeScale = 1;
@@ -121,13 +138,19 @@ export class Fight {
     if (spellLib) this.hero.spells = new SpellControl(this.hero, spellLib);
     const s = arena.spawn;
     this.hero.spawn(s.x, s.groundY, s.faceRight);
-    this.view.x = this.hero.body.x;
-    this.view.y = this.hero.body.y;
+    this.look = (arena.cameraTarget as LookCarrier | undefined)?.sceneLook;
+    this.camera = new GameCamera(this.look?.camera ?? { width: arena.bounds.x1, height: arena.bounds.y1, locks: [] });
+    this.camera.init(this.heroCam());
+    this.view.x = this.camera.x;
+    this.view.y = this.camera.y;
+    if (this.look?.heroLightColor) this.knightFx.lightColor = this.look.heroLightColor;
+    if (this.look?.overLayer !== undefined) this.knightFx.overLayer = this.look.overLayer;
+    void this.knightFx.load();
     arena.start(this);
   }
 
-  sfx(name: string, volume = 1) {
-    this.audio?.play(name, { volume });
+  sfx(name: string, volume = 1, pitch = 1) {
+    this.audio?.play(name, { volume, pitch });
   }
 
   private loops = new Map<string, { stop(): void }>();
@@ -157,10 +180,11 @@ export class Fight {
     }
     if (e === "shake") this.cameraShake((data as { big?: boolean })?.big ? 0.35 : 0.2, 0.25);
     if (e === "death") this.co.start(this.deathSequence());
+    if (e === "death") this.knightFx.death();
     if (e === "damaged" && (data as { amount?: number })?.amount) {
-      this.hero.spells?.onHeroDamaged();
       // Knight/Effects/Damage Effect "Knight Damage" FSM: Hit Crack + GhostDark slashes + AverageShake
       this.fx.heroDamage(this.hero.body.x, this.hero.body.y);
+      this.knightFx.damage(); // DAMAGE → Vignette "Darkness Control" + HeroLight "HeroLight Control"
     }
     if (e === "thunk") {
       const p = data as Vec2;
@@ -260,7 +284,7 @@ export class Fight {
   private simulate(unscaled: number) {
     Time.unscaledDeltaTime = unscaled;
     Time.unscaledTime += unscaled;
-    const dt = Math.min(unscaled, MAX_DT) * Time.timeScale;
+    const dt = Math.fround(Math.min(unscaled, MAX_DT) * Time.timeScale); // Unity's deltaTime is a float
     this.acc += dt;
     Time.inFixedStep = true;
     Time.deltaTime = FIXED_DT;
@@ -274,12 +298,21 @@ export class Fight {
     Time.frameCount++;
     if (!this.ended && !this.hero.cState.dead) this.elapsed += dt;
 
+    // LimitSendEvents.Update: the slash's sent-list clears whenever its poly's enabled state changes
+    for (const s of Object.values(this.hero.slashes)) {
+      if (s.polyEnabled === s.limitPrev) continue;
+      s.limitPrev = s.polyEnabled;
+      this.slashHits.delete(s);
+      for (const e of this.enemies) e.clearSlash?.(s);
+    }
+
     this.input.update();
     const hero = this.hero;
     hero.update(dt);
     hero.spells?.update(dt);
     for (const e of this.enemies) e.update?.(dt);
     this.arena.update?.(this, dt);
+    this.cameraUpdate(dt);
     hero.animCtrl.update();
     hero.runCoroutines(dt);
     this.co.tick();
@@ -290,6 +323,7 @@ export class Fight {
     for (const s of Object.values(hero.slashes)) s.anim.update(dt);
     for (const e of this.enemies) e.lateUpdate?.(dt);
     this.enemies = this.enemies.filter((e) => e.active);
+    this.cameraLateUpdate(dt);
 
     if (this.shake.t > 0) {
       this.shake.t -= unscaled;
@@ -309,9 +343,11 @@ export class Fight {
     for (const s of Object.values(hero.slashes)) s.fixedUpdate();
     for (const e of this.enemies) e.fixedUpdate?.();
     hero.physicsStep();
+    // all bodies have moved: trigger callbacks (Unity runs them after the whole physics step)
+    for (const e of this.enemies) e.afterPhysics?.();
     if (hero.spells) {
       hero.spells.afterPhysics();
-      hero.spells.stepProjectiles(FIXED_DT, (x, y, dx) => !!this.world.raycast({ x, y }, { x: Math.sign(dx) || 1, y: 0 }, Math.abs(dx) + 0.3, 1 << Layer.TERRAIN));
+      hero.spells.stepProjectiles(FIXED_DT, (x, y, dx, reach) => !!this.world.raycast({ x, y }, { x: Math.sign(dx) || 1, y: 0 }, Math.abs(dx) + reach, 1 << Layer.TERRAIN));
       // spell hit boxes ("damages_enemy" with attackType Spell): TakeDamage every step while overlapping
       for (const h of hero.spells.hits()) {
         for (const e of this.enemies) {
@@ -330,11 +366,7 @@ export class Fight {
 
     // NailSlash + damages_enemy against enemies
     for (const s of Object.values(hero.slashes)) {
-      if (!s.polyEnabled) {
-        this.slashHits.delete(s);
-        for (const e of this.enemies) e.clearSlash?.(s);
-        continue;
-      }
+      if (!s.polyEnabled) continue;
       const poly = s.worldPoly();
       for (const e of this.enemies) {
         for (const c of e.hurtColliders()) {
@@ -360,7 +392,7 @@ export class Fight {
           if (c.enabled === false || !overlaps(sb, c.box)) continue;
           const hit = {
             source: { x: hero.body.x, y: hero.body.y }, attackType: AttackTypes.SharpShadow, circleDirection: false, damageDealt: dmg,
-            direction: hero.cState.facingRight ? 0 : 180, ignoreInvulnerable: false, magnitudeMultiplier: 0, multiplier: 1,
+            direction: 0, ignoreInvulnerable: false, magnitudeMultiplier: 0, multiplier: 1,
           };
           if (e.damageTarget) e.damageTarget(c, hit);
           else e.health?.Hit(hit);
@@ -373,7 +405,10 @@ export class Fight {
     for (const e of this.enemies) {
       for (const c of e.damageColliders()) {
         if (c.enabled === false || !c.damage || c.damage.amount <= 0) continue;
-        if (overlaps(hb, c.box)) hero.CheckForDamage(c, (c.box.x0 + c.box.x1) / 2);
+        if (!overlaps(hb, c.box)) continue;
+        // HeroBox compares against the damager's transform.position.x, not its collider centre
+        const owner = c.owner as { x?: unknown } | undefined;
+        hero.CheckForDamage(c, typeof owner?.x === "number" ? owner.x : (c.box.x0 + c.box.x1) / 2);
       }
     }
 
@@ -395,7 +430,7 @@ export class Fight {
     let damage = pd.nailDamage;
     if (pd.equipped(25)) damage = roundToInt(damage * 1.5);
     let mult = 1;
-    if (pd.equipped(6) && pd.health === 1 && pd.healthBlue === 0) mult = 1.75; // Fury of the Fallen
+    if (this.hero.furyActive) mult = 1.75; // Fury of the Fallen: damages_enemy Multiplier
     const p = s.worldPos();
     const hit = {
       source: { x: p.x, y: p.y },
@@ -404,7 +439,8 @@ export class Fight {
       damageDealt: damage,
       direction: s.slashAngle,
       ignoreInvulnerable: false,
-      magnitudeMultiplier: pd.equipped(15) ? 1.75 : 1, // Heavy Blow
+      // Heavy Blow ("Enemy Recoil Up" FSM) sets magnitudeMult on Slash, AltSlash, UpSlash and DownSlash, not WallSlash
+      magnitudeMultiplier: pd.equipped(15) && s.def.name !== "WallSlash" ? 1.75 : 1,
       multiplier: mult,
     };
     if (e.nailHit) e.nailHit(s, c, hit);
@@ -413,28 +449,54 @@ export class Fight {
 
   // ---- render
 
+  /** What the camera reads from the Knight: interpolated transform (Rigidbody2D interpolation) + states. */
+  private heroCam(): HeroCamState {
+    const h = this.hero, b = h.body, cs = h.cState;
+    const a = Math.min(1, this.acc / FIXED_DT);
+    return {
+      x: b.prevX + (b.x - b.prevX) * a, y: b.prevY + (b.y - b.prevY) * a, bounds: b.bounds,
+      facingRight: cs.facingRight, dashing: cs.dashing, vx: b.vx, falling: cs.falling,
+      lookingUp: cs.lookingUp, lookingDown: cs.lookingDown, dead: cs.dead,
+    };
+  }
+
+  /** Update phase: lock-area triggers, CameraTarget.Update, Knight light/vignette tweens. */
+  private cameraUpdate(dt: number) {
+    this.camera.update(dt, this.heroCam());
+    this.knightFx.update(dt);
+  }
+
+  /** LateUpdate phase: CameraController.LateUpdate. */
+  private cameraLateUpdate(dt: number) {
+    this.camera.lateUpdate(dt, this.heroCam());
+    this.view.x = this.camera.x;
+    this.view.y = this.camera.y;
+  }
+
   private render() {
     const view = this.view;
-    view.resize();
-    const ctx = view.ctx;
+    const out = this.outCtx;
     const hero = this.hero;
     const alpha = Math.min(1, this.acc / FIXED_DT);
     this.renderAlpha = alpha;
     const hx = hero.body.prevX + (hero.body.x - hero.body.prevX) * alpha;
     const hy = hero.body.prevY + (hero.body.y - hero.body.prevY) * alpha;
 
-    // camera
-    const target = this.arena.cameraTarget?.(this, { x: hx, y: hy }) ?? { x: hx, y: hy };
-    const b = this.arena.bounds;
-    const vw = view.viewWidth, vh = view.height / view.ppu;
-    const tx = clamp(target.x, b.x0 + vw / 2, b.x1 - vw / 2);
-    const ty = clamp(target.y, b.y0 + vh / 2, b.y1 - vh / 2);
-    const k = 1 - Math.pow(1 - 0.2, Time.unscaledDeltaTime * 60);
-    view.x += (tx - view.x) * k;
-    view.y += (ty - view.y) * k;
+    if (!this.pipeline && !HEADLESS && typeof document !== "undefined") this.pipeline = new FramePipeline(this.look);
+    const pipe = this.pipeline;
+    let vp: Viewport;
+    if (pipe) vp = pipe.begin(out, view);
+    else {
+      view.ctx = out;
+      view.resize();
+      vp = { x: 0, y: 0, w: view.width, h: view.height, heightMult: 1 };
+    }
+    this.viewport = vp;
+    const ctx = view.ctx;
+    const clearColor = this.arena.backgroundColor ?? "#0d0f14";
 
     view.screen();
-    ctx.fillStyle = this.arena.backgroundColor ?? "#0d0f14";
+    ctx.fillStyle = clearColor;
     ctx.fillRect(0, 0, view.width, view.height);
 
     const list: Drawable[] = [...this.arena.scenery(view)];
@@ -459,10 +521,30 @@ export class Fight {
         this.fx.draw(v);
       },
     });
+    list.push(...this.knightFx.drawables(hx, hy, Math.sign(hero.body.scaleX) || 1));
     sortDrawables(list);
-    for (const d of list) d.draw(view);
+    let near = list;
+    const plane = this.look?.blurPlane;
+    if (pipe && plane) {
+      // the scene camera's far clip ends at the BlurPlane; the background camera renders the rest
+      pipe.background(view, list.filter((d) => d.z > plane.z), clearColor);
+      near = list.filter((d) => d.z <= plane.z);
+    }
+    for (const d of near) d.draw(view);
+    if (pipe) pipe.end(out, vp);
 
-    if (this.debug.hitboxes) this.drawDebug(hx - hero.body.x, hy - hero.body.y);
+    if (this.debug.hitboxes) {
+      view.ctx = out;
+      view.ox = vp.x;
+      view.oy = vp.y;
+      out.save();
+      out.setTransform(1, 0, 0, 1, 0, 0);
+      out.beginPath();
+      out.rect(vp.x, vp.y, vp.w, vp.h);
+      out.clip();
+      this.drawDebug(hx - hero.body.x, hy - hero.body.y);
+      out.restore();
+    }
     view.screen();
   }
 
@@ -523,9 +605,5 @@ export class Fight {
 
 function overlaps(a: Box, b: Box) {
   return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-}
-
-function clamp(v: number, lo: number, hi: number) {
-  return lo > hi ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, v));
 }
 

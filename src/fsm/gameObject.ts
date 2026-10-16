@@ -84,10 +84,20 @@ export class GO {
   triggerContacts = new Set<GO>();
   /** Recoil component (enemy knockback when hit). */
   recoil: { speedBase: number; duration: number; state: 0 | 1; dir: number; speed: number; time: number; sweeping: boolean } | null = null;
-  /** ObjectBounce */
+  /** ObjectBounce.bounceFactor (0 = no ObjectBounce component). */
   bounceFactor = 0;
-  /** Velocity before the last physics step (ObjectBounce). */
+  /** ObjectBounce private state: speed/direction sampled every 4th FixedUpdate; lastPos starts at (0,0) as in Unity. */
+  objectBounce = { speed: 0, velocity: { x: 0, y: 0 } as Vec2, lastPos: { x: 0, y: 0 } as Vec2, stepCounter: 0 };
+  /** Velocity before the last physics step. */
   preStepVel: Vec2 = { x: 0, y: 0 };
+  /**
+   * A second collider on this rigidbody on its own layer (the flies' "EnemyDetector", layer 24 "Bouncer", which
+   * collides with other Bouncers). `real` is the actual box (for raycasts); `proxy` is the same contact expressed
+   * for this port's single-box sweep: the other body's main box must stay detector-width away.
+   */
+  detector: { offset: Vec2; size: Vec2; real: Collider; proxy: Collider } | null = null;
+  /** Per-frame hook for small native MonoBehaviours (Corpse, SpinSelfSimple...). */
+  onUpdate: ((dt: number) => void) | null = null;
 
   constructor(name: string, readonly graph: SceneGraph) {
     this.name = name;

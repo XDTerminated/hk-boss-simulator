@@ -39,6 +39,12 @@ export interface Collider {
   enabled?: boolean;
   /** Back-reference to whatever owns this collider (enemy, gate…). */
   owner?: unknown;
+  /** Rigidbody this collider is attached to (ignored by that body's own sweep). */
+  body?: Body;
+  /** Not seen by raycasts/boxcasts (a solver-only proxy shape). */
+  noQuery?: boolean;
+  /** Not solid for Body.step (query-only shape). */
+  noContact?: boolean;
 }
 
 export interface RayHit { point: Vec2; distance: number; collider: Collider; normal: Vec2 }
@@ -68,7 +74,7 @@ export class World {
     const d = { x: dir.x / len, y: dir.y / len };
     let best: RayHit | null = null;
     for (const c of this.colliders) {
-      if (!(mask & (1 << c.layer)) || c.enabled === false) continue;
+      if (!(mask & (1 << c.layer)) || c.enabled === false || c.noQuery) continue;
       const hit = rayBox(origin, d, distance, c.box);
       if (hit && (!best || hit.t < best.distance)) {
         best = { point: { x: origin.x + d.x * hit.t, y: origin.y + d.y * hit.t }, distance: hit.t, collider: c, normal: hit.n };
@@ -84,7 +90,7 @@ export class World {
     const hx = size.x / 2, hy = size.y / 2;
     let best: RayHit | null = null;
     for (const c of this.colliders) {
-      if (!(mask & (1 << c.layer)) || c.enabled === false) continue;
+      if (!(mask & (1 << c.layer)) || c.enabled === false || c.noQuery) continue;
       const e = { x0: c.box.x0 - hx, y0: c.box.y0 - hy, x1: c.box.x1 + hx, y1: c.box.y1 + hy };
       const hit = rayBox(origin, d, distance, e);
       if (hit && (!best || hit.t < best.distance)) {
@@ -150,7 +156,7 @@ export class Body {
     this.prevY = this.y;
     this.vy += GRAVITY * this.gravityScale * dt;
 
-    const solids = world.colliders.filter((c) => !c.isTrigger && c.enabled !== false && this.collideMask & (1 << c.layer));
+    const solids = world.colliders.filter((c) => !c.isTrigger && c.enabled !== false && !c.noContact && c.body !== this && this.collideMask & (1 << c.layer));
     const b0 = this.bounds;
     const hx = (b0.x1 - b0.x0) / 2, hy = (b0.y1 - b0.y0) / 2;
     let cx = (b0.x0 + b0.x1) / 2, cy = (b0.y0 + b0.y1) / 2;
@@ -243,6 +249,39 @@ function sweep(cx: number, cy: number, dx: number, dy: number, e: Box): { t: num
   }
   if (tmax <= tmin + EPS || tmin < -EPS || tmin > 1) return null;
   return { t: Math.max(0, tmin), n };
+}
+
+/** Any (possibly concave) simple polygon vs axis-aligned box, e.g. a PolygonCollider2D trigger like Battle Range. */
+export function polygonOverlapsBox(poly: Vec2[], b: Box): boolean {
+  // a polygon vertex inside the box
+  for (const p of poly) if (p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1) return true;
+  // the box centre inside the polygon (even-odd)
+  const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], c = poly[j];
+    if ((a.y > cy) !== (c.y > cy) && cx < ((c.x - a.x) * (cy - a.y)) / (c.y - a.y) + a.x) inside = !inside;
+  }
+  if (inside) return true;
+  // an edge crossing the box
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if (segmentHitsBox(poly[j], poly[i], b)) return true;
+  return false;
+}
+
+function segmentHitsBox(p: Vec2, q: Vec2, b: Box): boolean {
+  let t0 = 0, t1 = 1;
+  const dx = q.x - p.x, dy = q.y - p.y;
+  for (const [den, num] of [[-dx, p.x - b.x0], [dx, b.x1 - p.x], [-dy, p.y - b.y0], [dy, b.y1 - p.y]] as const) {
+    if (den === 0) {
+      if (num < 0) return false;
+    } else {
+      const t = num / den;
+      if (den < 0) t0 = Math.max(t0, t);
+      else t1 = Math.min(t1, t);
+      if (t0 > t1) return false;
+    }
+  }
+  return true;
 }
 
 /** SAT test: convex polygon (world space) vs axis-aligned box. */

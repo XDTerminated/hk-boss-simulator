@@ -13,37 +13,48 @@ export class View {
   shakeY = 0;
   width = 1;
   height = 1;
+  /** Top-left of the camera viewport in the canvas (ForceCameraAspect letterboxing). */
+  ox = 0;
+  oy = 0;
+  /** ForceCameraAspect heightMult: vertical FOV = 24° × fovMult for aspects between 1.6 and 16:9. */
+  fovMult = 1;
 
   constructor(public ctx: CanvasRenderingContext2D) {}
 
+  /** World units visible vertically at z = 0. */
+  get viewHeight() {
+    return this.fovMult === 1 ? VIEW_HEIGHT : 2 * CAM_DIST * Math.tan(((24 * this.fovMult) / 2) * (Math.PI / 180));
+  }
+
   get ppu() {
-    return this.height / VIEW_HEIGHT;
+    return this.height / this.viewHeight;
   }
 
   get viewWidth() {
     return this.width / this.ppu;
   }
 
-  resize() {
-    this.width = this.ctx.canvas.width;
-    this.height = this.ctx.canvas.height;
+  /** Viewport size in pixels (defaults to the whole canvas). */
+  resize(w = this.ctx.canvas.width, h = this.ctx.canvas.height) {
+    this.width = w;
+    this.height = h;
   }
 
   /** Set the canvas transform so world units at depth z draw correctly (+y up). */
   setDepth(z: number) {
     const s = this.ppu * (CAM_DIST / (CAM_DIST + z));
     const cx = this.x + this.shakeX, cy = this.y + this.shakeY;
-    this.ctx.setTransform(s, 0, 0, -s, this.width / 2 - cx * s, this.height / 2 + cy * s);
+    this.ctx.setTransform(s, 0, 0, -s, this.ox + this.width / 2 - cx * s, this.oy + this.height / 2 + cy * s);
   }
 
   screen() {
-    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.ctx.setTransform(1, 0, 0, 1, this.ox, this.oy);
   }
 
   /** Visible world rect at depth z (for culling). */
   visibleRect(z: number) {
     const k = (CAM_DIST + z) / CAM_DIST;
-    const hw = (this.viewWidth / 2) * k, hh = (VIEW_HEIGHT / 2) * k;
+    const hw = (this.viewWidth / 2) * k, hh = (this.viewHeight / 2) * k;
     return { x0: this.x - hw, x1: this.x + hw, y0: this.y - hh, y1: this.y + hh };
   }
 }

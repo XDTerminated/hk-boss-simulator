@@ -111,8 +111,16 @@ def save_sprite(name, path, fname=None):
     img, s = sprite_image(name, fname)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     img.save(path, optimize=True)
-    return {"file": os.path.basename(path), "w": img.width, "h": img.height,
+    meta = {"file": os.path.basename(path), "w": img.width, "h": img.height,
             "ppu": s.m_PixelsToUnits, "pivot": [round(s.m_Pivot.x, 4), round(s.m_Pivot.y, 4)], "sprite": name}
+    # tightly packed sprites: the PNG is only the texture rect; place it inside the full sprite rect
+    # (pixels, +y up from the rect's bottom-left) so world size/offset stay exact
+    rd = s.m_RD
+    tw, th = rd.textureRect.width, rd.textureRect.height
+    if abs(tw - s.m_Rect.width) > 0.01 or abs(th - s.m_Rect.height) > 0.01:
+        meta["rect"] = [round(s.m_Rect.width, 4), round(s.m_Rect.height, 4)]
+        meta["texRect"] = [round(rd.textureRectOffset.x, 4), round(rd.textureRectOffset.y, 4), round(tw, 4), round(th, 4)]
+    return meta
 
 
 def slug(s):

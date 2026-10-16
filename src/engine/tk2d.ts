@@ -178,7 +178,7 @@ export class SpriteAnimator {
   update(dt: number) {
     const clip = this.currentClip;
     if (!this.playing || !clip) return;
-    this.clipTime += dt * this.clipFps;
+    this.clipTime = Math.fround(this.clipTime + Math.fround(dt * this.clipFps));
     const len = clip.frames.length;
     switch (clip.wrapMode) {
       case "Loop":

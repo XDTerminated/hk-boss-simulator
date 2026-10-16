@@ -255,13 +255,16 @@ export class HeroController {
     const actions = this.input.actions;
     this.current_velocity = this.vel;
     this.FallCheck(dt);
+    this.FailSafeChecks(dt);
+    this.furyUpdate();
+    this.vesselDrainUpdate(dt);
 
     if (this.hero_state === ActorStates.dash_landing) {
-      this.dashLandingTimer += dt;
+      this.dashLandingTimer = Math.fround(this.dashLandingTimer + dt);
       if (this.dashLandingTimer > HC.DOWN_DASH_TIME) this.BackOnGround();
     }
     if (this.hero_state === ActorStates.hard_landing) {
-      this.hardLandingTimer += dt;
+      this.hardLandingTimer = Math.fround(this.hardLandingTimer + dt);
       if (this.hardLandingTimer > HC.HARD_LANDING_TIME) {
         this.SetState(ActorStates.grounded);
         this.BackOnGround();
@@ -270,7 +273,7 @@ export class HeroController {
       if (cState.recoiling) {
         const dur = this.playerData.equipped(CHARMS.stalwartShell) ? HC.RECOIL_DURATION_STAL : HC.RECOIL_DURATION;
         if (this.recoilTimer < dur) {
-          this.recoilTimer += dt;
+          this.recoilTimer = Math.fround(this.recoilTimer + dt);
         } else {
           this.CancelDamageRecoil();
           if ((this.prev_hero_state === ActorStates.idle || this.prev_hero_state === ActorStates.running) && !this.CheckTouchingGround()) {
@@ -288,7 +291,7 @@ export class HeroController {
         this.AffectedByGravity(true);
       }
       if (cState.attacking && !cState.dashing) {
-        this.attack_time += dt;
+        this.attack_time = Math.fround(this.attack_time + dt);
         if (this.attack_time >= this.attackDuration) {
           this.ResetAttacks();
           this.animCtrl.StopAttack();
@@ -296,7 +299,7 @@ export class HeroController {
       }
       if (cState.bouncing) {
         if (this.bounceTimer < HC.BOUNCE_TIME) {
-          this.bounceTimer += dt;
+          this.bounceTimer = Math.fround(this.bounceTimer + dt);
         } else {
           this.CancelBounce();
           this.body.vy = 0;
@@ -309,13 +312,13 @@ export class HeroController {
             cState.lookingDown = false;
             cState.lookingDownAnim = false;
             if (this.lookDelayTimer >= HC.LOOK_DELAY) cState.lookingUp = true;
-            else this.lookDelayTimer += dt;
+            else this.lookDelayTimer = Math.fround(this.lookDelayTimer + dt);
             cState.lookingUpAnim = this.lookDelayTimer >= HC.LOOK_ANIM_DELAY;
           } else if (actions.down.isPressed) {
             cState.lookingUp = false;
             cState.lookingUpAnim = false;
             if (this.lookDelayTimer >= HC.LOOK_DELAY) cState.lookingDown = true;
-            else this.lookDelayTimer += dt;
+            else this.lookDelayTimer = Math.fround(this.lookDelayTimer + dt);
             cState.lookingDownAnim = this.lookDelayTimer >= HC.LOOK_ANIM_DELAY;
           } else {
             this.ResetLook();
@@ -339,16 +342,28 @@ export class HeroController {
       if (!this.CanWallSlide()) this.CancelWallsliding();
     }
     if (this.wallSlashing && !cState.wallSliding) this.CancelAttack();
-    if (this.attack_cooldown > 0) this.attack_cooldown -= dt;
-    if (this.dashCooldownTimer > 0) this.dashCooldownTimer -= dt;
-    if (this.shadowDashTimer > 0) this.shadowDashTimer -= dt;
-    if (this.parryInvulnTimer > 0) this.parryInvulnTimer -= dt;
+    if (this.attack_cooldown > 0) this.attack_cooldown = Math.fround(this.attack_cooldown - dt);
+    if (this.dashCooldownTimer > 0) this.dashCooldownTimer = Math.fround(this.dashCooldownTimer - dt);
+    if (this.shadowDashTimer > 0) this.shadowDashTimer = Math.fround(this.shadowDashTimer - dt);
+    if (this.parryInvulnTimer > 0) this.parryInvulnTimer = Math.fround(this.parryInvulnTimer - dt);
     this.updatePulse(dt);
     this.flash.update(dt);
     // HeroAudioController loops
-    const running = this.hero_state === ActorStates.running && !cState.dashing && !this.controlReqlinquished && Math.abs(this.body.vx) > 0.1;
+    const running = this.hero_state === ActorStates.running && !cState.dashing && !cState.backDashing && !this.controlReqlinquished;
     this.env.loop(HERO_SOUNDS.FOOTSTEPS_RUN, running);
-    this.env.loop(HERO_SOUNDS.WALLSLIDE, cState.wallSliding);
+    // the wall-slide loop starts once wallslideClipTimer passes WALLSLIDE_CLIP_DELAY (0.1 s)
+    if (cState.wallSliding && !this.playingWallslideClip) {
+      if (this.wallslideClipTimer <= HC.WALLSLIDE_CLIP_DELAY) this.wallslideClipTimer = Math.fround(this.wallslideClipTimer + dt);
+      else {
+        this.wallslideClipTimer = 0;
+        this.playingWallslideClip = true;
+      }
+    }
+    if (!cState.wallSliding) {
+      this.playingWallslideClip = false;
+      this.wallslideClipTimer = 0;
+    }
+    this.env.loop(HERO_SOUNDS.WALLSLIDE, this.playingWallslideClip);
     this.env.loop(HERO_SOUNDS.FALLING, cState.willHardLand && !cState.onGround);
     if (cState.wallSliding && !this.playedMantisClawClip) {
       this.env.sfx(HERO_SOUNDS.MANTIS_CLAW);
@@ -526,7 +541,7 @@ export class HeroController {
     const cState = this.cState;
     const b = this.body;
     this.AffectedByGravity(false);
-    this.hardLandingTimer = 0;
+    this.ResetHardLandingTimer();
     if (this.dash_timer > HC.DASH_TIME) {
       this.FinishedDashing();
       return;
@@ -801,6 +816,7 @@ export class HeroController {
     if (this.CheckTouchingGround()) {
       this.cState.onGround = true;
       this.SetState(ActorStates.grounded);
+      this.ResetAirMoves();
     } else {
       this.cState.onGround = false;
       this.SetState(ActorStates.airborne);
@@ -825,7 +841,32 @@ export class HeroController {
   }
 
   TakeMP(amount: number) {
-    if (this.playerData.MPCharge > 0) this.playerData.TakeMP(amount);
+    if (this.playerData.MPCharge > 0) {
+      this.playerData.TakeMP(amount);
+      // Soul Orb Control: MP DRAIN (focus drain) / MP LOSE -> Check Eyes 2 both send MP DRAIN to the Vessels
+      this.vesselDrain = { state: "Drain Pause", t: 0 };
+    }
+    this.env.emit("soul");
+  }
+
+  /** HUD "Vessels/Vessel Drain" FSM: 1 s after soul is spent, reserve soul flows into the orb 1 MP per frame. */
+  private vesselDrain: { state: "Idle" | "Drain Pause" | "Drain"; t: number } = { state: "Idle", t: 0 };
+
+  private vesselDrainUpdate(dt: number) {
+    const v = this.vesselDrain;
+    if (v.state === "Drain Pause") {
+      v.t = Math.fround(v.t + dt);
+      if (v.t < 1) return;
+      v.state = "Drain";
+    }
+    if (v.state !== "Drain") return;
+    const pd = this.playerData;
+    if (pd.MPReserve <= 0 || pd.MPCharge >= pd.maxMP) {
+      v.state = "Idle";
+      return;
+    }
+    pd.AddMPCharge(1); // AddMPChargeSpa(1)
+    pd.TakeReserveMP(1);
     this.env.emit("soul");
   }
 
@@ -854,10 +895,18 @@ export class HeroController {
   heroBoxInactive = false;
 
   /** HeroBox trigger (child of the Knight, layer 20). */
+  /** Hero Box size; Spell Control's SetBoxCollider2DSize(height 1.1875, offsetY -0.703125) changes it after a hit or focus. */
+  private heroBox = { offset: { ...HERO_BOX.offset }, size: { ...HERO_BOX.size } };
+
+  ResetHeroBoxSize() {
+    this.heroBox.size.y = 1.1875;
+    this.heroBox.offset.y = -0.703125;
+  }
+
   heroBoxBounds() {
     const b = this.body;
-    const cx = b.x + HERO_BOX.offset.x * b.scaleX, cy = b.y + HERO_BOX.offset.y;
-    return { x0: cx - HERO_BOX.size.x / 2, y0: cy - HERO_BOX.size.y / 2, x1: cx + HERO_BOX.size.x / 2, y1: cy + HERO_BOX.size.y / 2 };
+    const cx = b.x + this.heroBox.offset.x * b.scaleX, cy = b.y + this.heroBox.offset.y;
+    return { x0: cx - this.heroBox.size.x / 2, y0: cy - this.heroBox.size.y / 2, x1: cx + this.heroBox.size.x / 2, y1: cy + this.heroBox.size.y / 2 };
   }
 
   /** HeroBox.CheckForDamage — called from OnTriggerEnter2D/Stay2D with an overlapping damager. */
@@ -891,13 +940,16 @@ export class HeroController {
       return;
     }
     if (pd.equipped(5) && pd.blockerHits > 0 && hazardType === 1 && cState.focusing) {
-      // Baldur Shell blocks the hit while focusing
+      // Baldur Shell blocks the hit while focusing ("HeroCtrl-TookBlockerHit" → ProxyFSM Blocker Hit → Damaged)
       pd.blockerHits--;
       this.env.emit("damaged", { blocked: true });
       this.env.sfx("blocker_impact");
       spawnDamageEffect = false;
       damageAmount = 0;
     }
+    // ProxyFSM "Damaged": HERO DAMAGED → Spell Control (Reset Cam Zoom → Cancel All) and Charm Effects (Fury)
+    this.spells?.onHeroDamaged();
+    this.furyCheckFrames = 1; // Fury: HERO DAMAGED → (HP) Pause: NextFrameEvent → Check HP / Recheck
     this.CancelAttack();
     if (cState.wallSliding) cState.wallSliding = false;
     if (cState.touchingWall) cState.touchingWall = false;
@@ -1007,13 +1059,13 @@ export class HeroController {
   private updatePulse(dt: number) {
     if (!this.pulsing) return;
     if (!this.pulseReverse) {
-      this.pulseLerp += dt;
+      this.pulseLerp = Math.fround(this.pulseLerp + dt);
       if (this.pulseLerp > INVUL_PULSE.duration) {
         this.pulseLerp = INVUL_PULSE.duration;
         this.pulseReverse = true;
       }
     } else {
-      this.pulseLerp -= dt;
+      this.pulseLerp = Math.fround(this.pulseLerp - dt);
       if (this.pulseLerp < 0) {
         this.pulseLerp = 0;
         this.pulseReverse = false;
@@ -1055,6 +1107,38 @@ export class HeroController {
   AddHealth(amount: number) {
     this.playerData.AddHealth(amount);
     this.env.emit("healed");
+    // Charm Effects/Fury: HERO HEALED FULL → Deactivate; HERO HEALED → Recheck (health == 1 keeps it)
+    const pd = this.playerData;
+    if (this.furyActive && (pd.health >= pd.maxHealth || pd.health !== 1)) this.SetFury(false);
+  }
+
+  // ------------------------------------------------------- Fury of the Fallen (Charm Effects "Fury" FSM)
+
+  furyActive = false;
+  private furyCheckFrames = 0;
+
+  private furyUpdate() {
+    if (this.furyCheckFrames <= 0) return;
+    if (--this.furyCheckFrames > 0) return;
+    const pd = this.playerData;
+    if (this.furyActive) {
+      // Recheck
+      if (pd.health !== 1) this.SetFury(false);
+      return;
+    }
+    // Check HP
+    if (!pd.equipped(CHARMS.furyOfTheFallen)) return;
+    if (pd.healthBlue > 0 && pd.equipped(CHARMS.jonisBlessing)) return;
+    if (pd.health === 1) this.SetFury(true);
+  }
+
+  /** Activate / Deactivate: NailSlash.SetFury + damages_enemy Multiplier 1.75 on all five slashes. */
+  SetFury(on: boolean) {
+    if (on === this.furyActive) return;
+    this.furyActive = on;
+    for (const s of Object.values(this.slashes)) s.fury = on;
+    if (on) this.env.sfx("hero_fury_charm_burst");
+    this.env.loop("hero_fury_charm_loop", on);
   }
 
   // ------------------------------------------------------- nail recoil
@@ -1130,6 +1214,8 @@ export class HeroController {
   // ---------------------------------------------------------- state
 
   SetState(newState: ActorStates) {
+    // CanExitNoInput
+    if (this.hero_state === ActorStates.no_input && this.cState.dead) return;
     if (newState === ActorStates.grounded) {
       newState = Math.abs(this.move_input) > EPSILON ? ActorStates.running : ActorStates.idle;
     } else if (newState === ActorStates.previous) {
@@ -1153,6 +1239,49 @@ export class HeroController {
     }
   }
 
+  ResetAirMoves() {
+    this.doubleJumped = false;
+    this.airDashed = false;
+  }
+
+  ResetHardLandingTimer() {
+    this.cState.willHardLand = false;
+    this.hardLandingTimer = 0;
+    this.fallTimer = 0;
+    this.hardLanded = false;
+  }
+
+  private playingWallslideClip = false;
+  private wallslideClipTimer = 0;
+  private hardLandFailSafeTimer = 0;
+  private floatingBufferTimer = 0;
+
+  private FailSafeChecks(dt: number) {
+    const cState = this.cState;
+    if (this.hero_state === ActorStates.hard_landing) {
+      this.hardLandFailSafeTimer = Math.fround(this.hardLandFailSafeTimer + dt);
+      if (this.hardLandFailSafeTimer > HC.HARD_LANDING_TIME + Math.fround(0.3)) {
+        this.SetState(ActorStates.grounded);
+        this.BackOnGround();
+        this.hardLandFailSafeTimer = 0;
+      }
+    } else {
+      this.hardLandFailSafeTimer = 0;
+    }
+    if (this.body.vy !== 0 || cState.onGround || cState.falling || cState.jumping || cState.dashing ||
+      this.hero_state === ActorStates.hard_landing || this.hero_state === ActorStates.no_input) return;
+    if (this.CheckTouchingGround()) {
+      this.floatingBufferTimer = Math.fround(this.floatingBufferTimer + dt);
+      if (this.floatingBufferTimer > HC.FLOATING_CHECK_TIME) {
+        if (cState.recoiling) this.CancelDamageRecoil();
+        this.BackOnGround();
+        this.floatingBufferTimer = 0;
+      }
+    } else {
+      this.floatingBufferTimer = 0;
+    }
+  }
+
   private FallCheck(dt: number) {
     const cState = this.cState;
     if (this.body.vy <= -1e-6) {
@@ -1162,7 +1291,7 @@ export class HeroController {
       cState.wallJumping = false;
       if (this.hero_state !== ActorStates.no_input) this.SetState(ActorStates.airborne);
       if (cState.wallSliding) this.fallTimer = 0;
-      else this.fallTimer += dt;
+      else this.fallTimer = Math.fround(this.fallTimer + dt);
       if (this.fallTimer > HC.BIG_FALL_TIME && !cState.willHardLand) cState.willHardLand = true;
     } else {
       cState.falling = false;
@@ -1337,7 +1466,7 @@ export class HeroController {
     const s = this.hero_state;
     return this.playerData.hasDoubleJump && !this.controlReqlinquished && !this.doubleJumped && s !== ActorStates.no_input &&
       s !== ActorStates.hard_landing && s !== ActorStates.dash_landing && !cState.dashing && !cState.wallSliding &&
-      !cState.backDashing && !cState.attacking && !cState.bouncing && !cState.shroomBouncing && !cState.onGround;
+      !cState.backDashing && !cState.bouncing && !cState.shroomBouncing && !cState.onGround;
   }
 
   private CanDash() {

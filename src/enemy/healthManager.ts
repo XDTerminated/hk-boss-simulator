@@ -106,7 +106,7 @@ export class HealthManager {
     if (this.hp > 0) {
       this.NonFatalHit(h.ignoreInvulnerable);
     } else {
-      this.Die(this.actualDirection(h), h.attackType);
+      this.Die(this.actualDirection(h), h.attackType, h.ignoreInvulnerable);
     }
   }
 
@@ -120,18 +120,22 @@ export class HealthManager {
     if (!this.hasAlternateHitAnimation) this.evasionByHitRemaining = 0.2;
   }
 
-  Die(attackDirection: number | null, attackType: AttackTypes) {
+  Die(attackDirection: number | null, attackType: AttackTypes, ignoreEvasion = false) {
     if (this.isDead) return;
     this.hooks.sendEvent("ZERO HP");
     if (this.hasSpecialDeath) {
-      this.NonFatalHit(false);
+      this.NonFatalHit(ignoreEvasion);
       return;
     }
     this.isDead = true;
     this.hooks.onDeath?.(attackDirection, attackType);
   }
 
-  IsBlockingByDirection(dir: number, _type: AttackTypes) {
+  /** GameObject tagged "Spell Vulnerable": spells and Sharp Shadow ignore its invincibility. */
+  spellVulnerable = false;
+
+  IsBlockingByDirection(dir: number, type: AttackTypes) {
+    if ((type === AttackTypes.Spell || type === AttackTypes.SharpShadow) && this.spellVulnerable) return false;
     if (!this.invincible) return false;
     const d = this.invincibleFromDirection;
     if (d === 0) return true;

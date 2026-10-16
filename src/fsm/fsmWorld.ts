@@ -1,5 +1,5 @@
 // Runs a SceneGraph of FSM-driven GameObjects inside a Fight (implements the Enemy hooks).
-import { type Box, type Collider, FIXED_DT, Layer, polyOverlapsBox, type Vec2, type World } from "../engine/physics";
+import { type Box, type Collider, FIXED_DT, Layer, polygonOverlapsBox, type Vec2, type World } from "../engine/physics";
 import { Time } from "../engine/time";
 import { AttackTypes, HealthManager, type HitInstance } from "../enemy/healthManager";
 import type { Enemy, Fight } from "../game/fight";
@@ -29,9 +29,13 @@ export class FsmWorld implements Enemy {
     this.heroGO = this.graph.create("Knight");
     this.heroGO.tag = "Player";
     this.heroGO.layer = Layer.PLAYER;
+    // _GameCameras/CameraParent (tag CameraParent, carries the CameraShake FSM) with its tk2dCamera child
+    // (tag MainCamera) 38.1 units in front of the gameplay plane
     this.cameraGO = this.graph.create("CameraParent");
-    this.cameraGO.tag = "MainCamera";
-    this.cameraGO.lz = -38.1;
+    this.cameraGO.tag = "CameraParent";
+    const cam = this.graph.create("tk2dCamera", this.cameraGO);
+    cam.tag = "MainCamera";
+    cam.lz = -38.1;
     this.graph.host = { ...host, hero: this.heroGO, camera: this.cameraGO };
     this.globals.get("CameraParent").value = this.cameraGO;
     this.globals.get("HeroLightObject").value = null;
@@ -95,20 +99,64 @@ export class FsmWorld implements Enemy {
     for (const go of this.live()) for (const f of go.fsms) f.fixedUpdate();
     // Recoil.FixedUpdate
     for (const go of this.live()) if (go.recoil) this.updateRecoil(go, FIXED_DT);
+    // ObjectBounce.FixedUpdate: every 4th step, sample speed and the direction moved since the last sample
+    for (const go of this.live()) {
+      if (!go.bounceFactor || !go.body) continue;
+      const ob = go.objectBounce;
+      if (ob.stepCounter >= 3) {
+        ob.velocity = { x: go.x - ob.lastPos.x, y: go.y - ob.lastPos.y };
+        ob.lastPos = { x: go.x, y: go.y };
+        ob.speed = Math.hypot(go.body.vx, go.body.vy);
+        ob.stepCounter = 0;
+      } else ob.stepCounter++;
+    }
     // physics
     const world = this.graph.world;
+    for (const go of this.graph.objects) this.syncDetector(go);
     for (const go of this.live()) {
       if (!go.body || !go.colliderEnabled) continue;
       go.preStepVel = { x: go.body.vx, y: go.body.vy };
       const { enter, stay, exit } = go.body.step(world, FIXED_DT);
       for (const c of enter) {
-        if (go.bounceFactor && c.normal.y > 0.5 && -go.preStepVel.y > 1) go.body.vy = -go.preStepVel.y * go.bounceFactor;
+        if (go.bounceFactor) this.objectBounce(go, c.normal);
         for (const h of [...go.onCollisionEnter]) h(c);
       }
       for (const c of stay) for (const h of [...go.onCollisionStay]) h(c);
       for (const c of exit) for (const h of [...go.onCollisionExit]) h(c);
+      this.syncDetector(go);
     }
+  }
+
+  afterPhysics() {
     this.triggers();
+  }
+
+  /** Add a detector child collider (e.g. the flies' EnemyDetector on layer 24) to a body GO. */
+  addDetector(go: GO, offset: Vec2, size: Vec2, layer: number) {
+    const world = this.graph.world;
+    const zero = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    const real = world.add({ name: go.name + "/EnemyDetector", box: { ...zero }, layer, owner: go, body: go.body!, noContact: true });
+    const proxy = world.add({ name: go.name + "/EnemyDetector proxy", box: { ...zero }, layer, owner: go, body: go.body!, noQuery: true });
+    go.detector = { offset, size, real, proxy };
+    go.body!.collideMask |= 1 << layer;
+    this.syncDetector(go);
+  }
+
+  private syncDetector(go: GO) {
+    const d = go.detector;
+    if (!d) return;
+    const on = go.activeInHierarchy && !go.destroyed && go.colliderEnabled;
+    d.real.enabled = d.proxy.enabled = on;
+    const sx = go.worldScaleX, sy = go.worldScaleY;
+    const cx = go.x + d.offset.x * sx, cy = go.y + d.offset.y * sy;
+    const hw = (d.size.x * Math.abs(sx)) / 2, hh = (d.size.y * Math.abs(sy)) / 2;
+    d.real.box = { x0: cx - hw, y0: cy - hh, x1: cx + hw, y1: cy + hh };
+    // proxy: detector-vs-detector contact seen from another body's main box (all detector bodies share a shape)
+    const mb = go.body!.bounds;
+    const mx = (mb.x0 + mb.x1) / 2, my = (mb.y0 + mb.y1) / 2;
+    const px = 2 * hw - (mb.x1 - mb.x0) / 2, py = 2 * hh - (mb.y1 - mb.y0) / 2;
+    const ox = mx - cx, oy = my - cy; // main-box centre relative to detector centre (same for the other body)
+    d.proxy.box = { x0: cx + ox - px, y0: cy + oy - py, x1: cx + ox + px, y1: cy + oy + py };
   }
 
   /** Trigger colliders (Battle Range…) vs the Knight's collider. */
@@ -118,7 +166,7 @@ export class FsmWorld implements Enemy {
       if (!go.onTriggerEnter.size && !go.onTriggerStay.size && !go.onTriggerExit.size) continue;
       const poly = go.worldPoly();
       const box = go.worldBox();
-      const inside = poly ? polyOverlapsBox(poly, hb) : box ? overlaps(box, hb) : false;
+      const inside = poly ? polygonOverlapsBox(poly, hb) : box ? overlaps(box, hb) : false;
       const was = go.triggerContacts.has(this.heroGO);
       if (inside && !was) {
         go.triggerContacts.add(this.heroGO);
@@ -138,6 +186,7 @@ export class FsmWorld implements Enemy {
       for (const f of go.fsms) f.update();
       go.health?.update();
       go.flash.update(dt);
+      go.onUpdate?.(dt);
     }
     for (const p of this.graph.pendingDestroy) {
       p.t -= dt;
@@ -153,6 +202,22 @@ export class FsmWorld implements Enemy {
     }
   }
 
+  /** ObjectBounce.OnCollisionEnter2D: reflect the sampled direction about the contact normal. */
+  private objectBounce(go: GO, n: Vec2) {
+    const ob = go.objectBounce;
+    const b = go.body!;
+    if (!(ob.speed > 1)) return;
+    const vl = Math.hypot(ob.velocity.x, ob.velocity.y);
+    const d = vl > 1e-5 ? { x: ob.velocity.x / vl, y: ob.velocity.y / vl } : { x: 0, y: 0 };
+    const dot = d.x * n.x + d.y * n.y;
+    let r = { x: d.x - 2 * dot * n.x, y: d.y - 2 * dot * n.y };
+    const rl = Math.hypot(r.x, r.y);
+    r = rl > 1e-5 ? { x: r.x / rl, y: r.y / rl } : { x: 0, y: 0 };
+    const s = ob.speed * (go.bounceFactor * (0.8 + Math.random() * 0.4));
+    b.vx = r.x * s;
+    b.vy = r.y * s;
+  }
+
   // ---------------------------------------------------------------- Recoil component
 
   private startRecoil(go: GO, dir: number, magnitude: number) {
@@ -162,26 +227,38 @@ export class FsmWorld implements Enemy {
     r.speed = r.speedBase * magnitude;
     r.time = r.duration;
     r.sweeping = true;
-    go.sendEvent(dir === 2 ? "HIT LEFT" : dir === 0 ? "HIT RIGHT" : dir === 3 ? "HIT DOWN" : "HIT UP");
     if (dir === 0 || dir === 2) go.sendEvent("RECOIL HORIZONTAL");
+    go.sendEvent(dir === 2 ? "HIT LEFT" : dir === 0 ? "HIT RIGHT" : dir === 3 ? "HIT DOWN" : "HIT UP");
   }
 
   private updateRecoil(go: GO, dt: number) {
     const r = go.recoil!;
     if (r.state !== 1) return;
     if (r.sweeping && go.body) {
+      // Recoil.UpdatePhysics: Sweep(bodyCollider, dir, 3 rays, skin 0.1).Check against layer 8, then Translate
       const d = [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 0, y: -1 }][r.dir];
-      let dist = r.speed * dt;
-      const b = go.body.bounds;
-      const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
-      const half = d.x !== 0 ? (b.x1 - b.x0) / 2 : (b.y1 - b.y0) / 2;
-      const hit = this.graph.world.raycast({ x: cx, y: cy }, d, half + dist, 1 << Layer.TERRAIN);
-      if (hit) {
-        dist = Math.max(0, hit.distance - half - 0.01);
-        r.sweeping = false;
+      const dist = r.speed * dt;
+      if (dist > 0) {
+        const b = go.body.bounds;
+        const ext = { x: (b.x1 - b.x0) / 2, y: (b.y1 - b.y0) / 2 };
+        // ColliderOffset = collider.offset * localScale (the body's world offset); origin = transform.position
+        const off = { x: (b.x0 + b.x1) / 2 - go.body.x, y: (b.y0 + b.y1) / 2 - go.body.y };
+        const lead = { x: off.x + ext.x * d.x, y: off.y + ext.y * d.y };
+        const side = { x: ext.x * Math.abs(d.y), y: ext.y * Math.abs(d.x) };
+        const SKIN = 0.1;
+        let clipped = dist;
+        for (let i = 0; i < 3; i++) {
+          const k = 2 * (i / 2) - 1;
+          const o = { x: go.body.x + lead.x + side.x * k - d.x * SKIN, y: go.body.y + lead.y + side.y * k - d.y * SKIN };
+          const hit = this.graph.world.raycast(o, d, clipped + SKIN, 1 << Layer.TERRAIN);
+          if (hit && hit.distance - SKIN < clipped) clipped = hit.distance - SKIN;
+        }
+        if (dist - clipped > 1.1920929e-7) r.sweeping = false;
+        if (clipped > 1.1920929e-7) {
+          go.body.x += d.x * clipped;
+          go.body.y += d.y * clipped;
+        }
       }
-      go.body.x += d.x * dist;
-      go.body.y += d.y * dist;
     }
     r.time -= dt;
     if (r.time <= 0) r.state = 0;

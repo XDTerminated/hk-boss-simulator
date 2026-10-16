@@ -61,6 +61,18 @@ class SpellObject {
   done = false;
   hitActive = false;
   visible = true;
+  /** Local scale; for hero children the world scale is derived from it in update(). */
+  localScaleX = 1;
+  /**
+   * "Hit Box Control" objects set their local scale to +/-Init Scale from the hero's facing, so their world scale
+   * is always positive. Other children inherit the Knight's x scale.
+   */
+  unmirrored = false;
+  /** Unparented at spawn ("Unparent" in the effect's FSM): fixed in world space after the first update. */
+  unparent = false;
+  private placed = false;
+  /** Removed by Cancel All / "Deactivate on Hit" when the hero is damaged. */
+  cancelOnHit = false;
   private triggers = 0;
 
   constructor(
@@ -99,17 +111,21 @@ class SpellObject {
         this.lastFrame = f;
       }
     }
-    if (this.follow) {
-      const s = -hero.body.scaleX; // Knight art faces left at +1
+    if (this.follow && !(this.unparent && this.placed)) {
+      // child of the Knight: world offset = Knight scale.x * local position (the Knight faces left at +1)
+      const s = hero.body.scaleX;
       this.x = hero.body.x + this.follow.x * s;
       this.y = hero.body.y + this.follow.y;
+      this.scaleX = this.unmirrored ? Math.abs(this.localScaleX) : this.localScaleX * s;
+      this.placed = true;
     }
     if (!this.anim.playing && !this.anim.currentClip?.wrapMode.startsWith("Loop")) this.done = true;
   }
 
   worldPolys(): { poly: Poly; dir: number }[] {
     return this.hits.map((h) => ({
-      dir: this.scaleX < 0 ? (h.direction === 0 ? 180 : h.direction === 180 ? 0 : h.direction) : h.direction,
+      // damages_enemy "direction" is used as-is (HitInstance.GetActualDirection, circleDirection false)
+      dir: h.direction,
       poly: h.poly.map((p) => ({
         x: this.x + this.scaleX * (h.pos.x + h.scaleX * p.x),
         y: this.y + this.scaleY * (h.pos.y + h.scaleY * p.y),
@@ -121,6 +137,15 @@ class SpellObject {
     if (!this.visible) return;
     lib.draw(v.ctx, this.anim.spriteFrame, this.x, this.y, this.scaleX, this.scaleY);
   }
+}
+
+function child(o: SpellObject, scaleX: number, scaleY: number, opts: { unmirrored?: boolean; unparent?: boolean } = {}) {
+  o.localScaleX = scaleX;
+  o.scaleX = scaleX;
+  o.scaleY = scaleY;
+  o.unmirrored = !!opts.unmirrored;
+  o.unparent = !!opts.unparent;
+  return o;
 }
 
 /** Fireball / Fireball2 Spiral (Fireball Control FSM). */
@@ -137,15 +162,21 @@ class Fireball extends SpellObject {
     const base = lv2 ? 1.8 : 1;
     this.scaleX = base * (shaman ? 1.3 : 1) * dir;
     this.scaleY = base * (shaman ? 1.6 : 1);
-    this.vx = 40 * dir;
+    // Fireball Top / Fireball2 Top "Fire Speed"
+    this.vx = (lv2 ? 45 : 40) * dir;
     this.lv2 = lv2;
   }
 
-  step(dt: number, wallAhead: (x: number, y: number, dx: number) => boolean) {
-    this.age += dt;
-    if (this.dissipating) return;
+  step(dt: number, wallAhead: (x: number, y: number, dx: number, reach: number) => boolean) {
+    this.age = Math.fround(this.age + dt);
+    if (this.dissipating) {
+      // Dissipate doesn't stop the ball: it keeps drifting through "Ball End"
+      this.x += this.vx * dt;
+      return;
+    }
     const dx = this.vx * dt;
-    if (wallAhead(this.x, this.y, dx)) {
+    // Vengeful Spirit has a Terrain Checker child (leading edge 1.078 x scale ahead); Shade Soul has none
+    if (!this.lv2 && wallAhead(this.x, this.y, dx, 1.078 * Math.abs(this.scaleX))) {
       // Wall Impact
       this.vx = 0;
       this.hitActive = false;
@@ -154,11 +185,10 @@ class Fireball extends SpellObject {
       return;
     }
     this.x += dx;
-    if (this.age >= 0.45 + 0.02) {
-      // Dissipate: "Ball End", collider off
+    // Fireball: Pause (1 frame) + Wait 0.45 -> Dissipate ("Ball End"); Fireball2 Spiral: Wait 0.475 -> Shrink
+    if (this.age >= (this.lv2 ? 0.475 : 0.45 + 0.02)) {
       this.dissipating = true;
       this.hitActive = false;
-      this.vx = 0;
       this.anim.playFromFrame("Ball End", 0);
     }
   }
@@ -169,6 +199,9 @@ class Fireball extends SpellObject {
     if (this.dissipating && !this.anim.playing) this.done = true;
   }
 }
+
+/** "focusMP_amount": focus always needs 33 soul; Spell Twister only changes "MP Cost" (spells). */
+const FOCUS_MP = 33;
 
 type State =
   | "Inactive" | "Button Down" | "Focus Start" | "Focus" | "Focus Heal" | "Focus Get Finish" | "Focus Cancel"
@@ -217,9 +250,15 @@ export class SpellControl {
 
   // ------------------------------------------------------------ public hooks
 
-  /** Global transition HERO DAMAGED → Reset Cam Zoom → Cancel All. */
+  /**
+   * Global transition HERO DAMAGED -> Reset Cam Zoom -> Cancel All (runs on every hit, casting or not).
+   * Cancel All deactivates Q Slam, Q Charge and Q Fall Damage; Scr Heads / Scr Heads 2 turn themselves off
+   * through their "Deactivate on Hit" FSMs.
+   */
   onHeroDamaged() {
-    if (this.state === "Inactive") return;
+    this.hero.ResetHeroBoxSize();
+    for (let i = this.objects.length - 1; i >= 0; i--) if (this.objects[i].cancelOnHit) this.objects.splice(i, 1);
+    this.hero.env.loop("focus_health_charging", false);
     this.cancelAll();
   }
 
@@ -245,7 +284,7 @@ export class SpellControl {
   update(dt: number) {
     const a = this.hero.input.actions;
     const anim = this.hero.animCtrl.animator;
-    this.t += dt;
+    this.t = Math.fround(this.t + dt);
     this.tickDrain(dt);
     switch (this.state) {
       case "Inactive": {
@@ -273,13 +312,13 @@ export class SpellControl {
         }
         break;
       case "Focus":
-        this.graceTimer += dt;
+        this.graceTimer = Math.fround(this.graceTimer + dt);
         if (a.cast.wasReleased || !a.cast.isPressed || !this.hero.cState.onGround) this.graceCheck();
         break;
       case "Focus Heal":
         if (this.t >= 0.2) {
           // Full HP?
-          if (this.pd.health >= this.pd.maxHealth || this.pd.MPCharge < this.mpCost) {
+          if (this.pd.health >= this.pd.maxHealth || this.pd.MPCharge < FOCUS_MP) {
             this.didntHitFullHP = false;
             this.go("Focus Get Finish");
           } else this.go("Focus");
@@ -352,9 +391,9 @@ export class SpellControl {
         b.vx = this.hero.body.scaleX * 1 * 2; // Fireball Recoil Distance × hero scale × 2
         break;
       case "Quake Antic":
-        b.vy = this.quakeAnticSpeed;
-        this.quakeAnticSpeed *= 0.95; // DecelerateV2 0.95 (applied to the velocity it sets)
-        b.vx *= 0.95;
+        // SetVelocity2d(y = Quake Antic Speed) then DecelerateV2(0.95), both every FixedUpdate
+        b.vy = Math.fround(this.quakeAnticSpeed * Math.fround(0.95));
+        b.vx = Math.fround(b.vx * Math.fround(0.95));
         break;
       case "Quake Down":
         b.vx = 0;
@@ -372,7 +411,7 @@ export class SpellControl {
     if (this.state === "Quake Down" && (this.hero.CheckTouchingGround() && this.hero.body.vy > -49 || Math.abs(this.hero.body.vy) <= 0.2)) this.qLanded = true;
   }
 
-  stepProjectiles(dt: number, wallAhead: (x: number, y: number, dx: number) => boolean) {
+  stepProjectiles(dt: number, wallAhead: (x: number, y: number, dx: number, reach: number) => boolean) {
     for (const f of this.fireballs) f.step(dt, wallAhead);
   }
 
@@ -385,7 +424,7 @@ export class SpellControl {
 
   private canFocus() {
     const h = this.hero;
-    if (!h.CanFocus() || this.pd.MPCharge < this.mpCost) {
+    if (!h.CanFocus() || this.pd.MPCharge < FOCUS_MP) {
       this.state = "Inactive";
       return;
     }
@@ -399,8 +438,10 @@ export class SpellControl {
       return;
     }
     // Spell Choice → Has X? (falls back to fireball when the chosen spell isn't owned)
-    if (this.pressedUp && this.pd.screamLevel > 0) return this.startScream();
-    if (this.pressedDown && this.pd.quakeLevel > 0) return this.startQuake();
+    // up: Has Scream? (else Has Fireball?); down: Has Quake? (else Has Fireball?)
+    if (this.pressedUp) {
+      if (this.pd.screamLevel > 0) return this.startScream();
+    } else if (this.pressedDown && this.pd.quakeLevel > 0) return this.startQuake();
     if (this.pd.fireballLevel > 0) return this.startFireball();
     this.state = "Inactive";
   }
@@ -451,9 +492,14 @@ export class SpellControl {
         this.qLanded = false;
         h.SetDamageModeFSM(1);
         h.animCtrl.animator.play(this.spellLevel >= 2 ? "Quake Fall 2" : "Quake Fall");
-        this.objects.push(new SpellObject(this.lib, "Quake Dash", [{ pos: { x: 0, y: 0 }, scaleX: 1, scaleY: 1, direction: 270, poly: box2poly(0, -0.455, 1, 2.17) }],
-          this.pd.equipped(CHARMS.shamanStone) ? 23 : 15, AttackTypes.Spell, { x: 0, y: 0 }, "always", 0));
-        this.objects[this.objects.length - 1].visible = false;
+        {
+          // Q Fall Damage: damages_enemy direction 180, magnitude 0
+          const fall = new SpellObject(this.lib, "Quake Dash", [{ pos: { x: 0, y: 0 }, scaleX: 1, scaleY: 1, direction: 180, poly: box2poly(0, -0.455, 1, 2.17) }],
+            this.pd.equipped(CHARMS.shamanStone) ? 23 : 15, AttackTypes.Spell, { x: 0, y: 0 }, "always", 0);
+          fall.visible = false;
+          fall.cancelOnHit = true;
+          this.objects.push(fall);
+        }
         break;
       case "Quake Land": {
         // Q Fall Damage off, Q Slam on
@@ -463,28 +509,23 @@ export class SpellControl {
         this.sfx(lv2 ? "hero_void_quake_impact" : "hero_quake_spell_impact");
         h.env.emit("shake", { big: true });
         const shaman = this.pd.equipped(CHARMS.shamanStone);
-        const slam = new SpellObject(this.lib, lv2 ? "Quake 2 Blast" : "Quake Blast", qSlamHits(lv2 ? -0.59 : -0.17),
-          lv2 ? (shaman ? 50 : 35) : shaman ? 30 : 20, AttackTypes.Spell, lv2 ? { x: 0.085, y: 2.156 } : { x: 0.03, y: 0.822 }, "triggers", 2);
-        slam.scaleX = slam.scaleY = lv2 ? 1.752 : 1.386;
-        if (lv2) {
-          // Quake 2 Blast has no trigger frames: hit boxes follow the clip
-          (slam as unknown as { hitActive: boolean }).hitActive = true;
-        }
+        // Q Slam / Q Slam 2 "Hit Box Control": both play "Quake Blast"; hits live between its trigger frames
+        const slam = child(new SpellObject(this.lib, "Quake Blast", qSlamHits(lv2 ? -0.59 : -0.17),
+          lv2 ? (shaman ? 50 : 35) : shaman ? 30 : 20, AttackTypes.Spell, lv2 ? { x: 0.085, y: 2.156 } : { x: 0.03, y: 0.822 }, "triggers", 2),
+          lv2 ? 1.7522729 : 1.386, lv2 ? 1.7522729 : 1.386, { unmirrored: true });
+        slam.cancelOnHit = true;
         this.objects.push(slam);
         if (!lv2) {
-          const pillar = new SpellObject(this.lib, "Quake 1 Pillar", [], 0, AttackTypes.Spell, { x: 0.041, y: 7.54 }, "triggers");
-          pillar.scaleX = pillar.scaleY = 4.199;
-          this.objects.push(pillar);
+          this.objects.push(child(new SpellObject(this.lib, "Quake 1 Pillar", [], 0, AttackTypes.Spell, { x: 0.041, y: 7.54 }, "triggers"), 4.199, 4.199));
         }
         h.animCtrl.animator.play(lv2 ? "Quake Land 2" : "Quake Land");
         break;
       }
       case "Q2 Pillar": {
-        const pillar = new SpellObject(this.lib, "Quake 2 Pillar", [], 0, AttackTypes.Spell, { x: -0.14, y: 2.61 }, "triggers");
-        pillar.scaleX = 2.04;
-        pillar.scaleY = 3.865;
-        const mega = new SpellObject(this.lib, "Quake 2 Mega", Q_MEGA_HITS, 15, AttackTypes.Spell, { x: 0.156, y: 6.22 }, "triggers", 2);
-        mega.scaleX = mega.scaleY = 1.935;
+        const pillar = child(new SpellObject(this.lib, "Quake 2 Pillar", [], 0, AttackTypes.Spell, { x: -0.14, y: 2.61 }, "triggers"), 2.04, 3.865);
+        // Q Mega "Hit Box Control" sets the scale to its Init Scale (1.7523), not the prefab's 1.935
+        const mega = child(new SpellObject(this.lib, "Quake 2 Mega", Q_MEGA_HITS, 15, AttackTypes.Spell, { x: 0.156, y: 6.22 }, "triggers", 2),
+          1.7522729, 1.7522729, { unmirrored: true });
         this.objects.push(pillar, mega);
         break;
       }
@@ -493,11 +534,16 @@ export class SpellControl {
         h.env.emit("shake", { big: true });
         this.takeMP();
         const shaman = this.pd.equipped(CHARMS.shamanStone);
-        const heads = new SpellObject(this.lib, lv2 ? "Scream2" : "Scream1", lv2 ? SCR_HEADS2_HITS : SCR_HEADS_HITS,
-          lv2 ? (shaman ? 30 : 20) : shaman ? 20 : 13, AttackTypes.Spell, lv2 ? { x: -0.02, y: 3.66 } : { x: 0, y: 2.59 }, "triggers", 1.5);
-        heads.scaleX = heads.scaleY = lv2 ? 2.52 : 1.3;
-        const base = new SpellObject(this.lib, lv2 ? "Scream2 Base" : "Scream1 Base", [], 0, AttackTypes.Spell, lv2 ? { x: 0, y: 1.03 } : { x: 0, y: -0.01 }, "triggers");
-        base.scaleX = base.scaleY = lv2 ? 3.138 : 1.6;
+        // Scr Heads: "Hit Box Control" (hits between Scream1's trigger frames, unmirrored scale 1.3).
+        // Scr Heads 2 has no Hit Box Control: hits are live for the whole Scream2 clip and it mirrors with the Knight.
+        // Both are moved to their FSM's "Init Pos".
+        const heads = child(new SpellObject(this.lib, lv2 ? "Scream2" : "Scream1", lv2 ? SCR_HEADS2_HITS : SCR_HEADS_HITS,
+          lv2 ? (shaman ? 30 : 20) : shaman ? 20 : 13, AttackTypes.Spell, lv2 ? { x: 0, y: 4.74 } : { x: 0, y: 2.59 }, lv2 ? "always" : "triggers", 1.5),
+          lv2 ? 2.5203242 : 1.3, lv2 ? 2.5203242 : 1.3, { unmirrored: !lv2 });
+        heads.cancelOnHit = true;
+        // Scr Base / Scr Base 2: "Init Pos", then unparented
+        const base = child(new SpellObject(this.lib, lv2 ? "Scream2 Base" : "Scream1 Base", [], 0, AttackTypes.Spell, lv2 ? { x: 0, y: 1.03 } : { x: 0, y: 0.34 }, "triggers"),
+          lv2 ? 3.138 : 1.6, lv2 ? 3.138 : 1.6, { unparent: true });
         this.objects.push(base, heads);
         h.animCtrl.animator.play(lv2 ? "Scream 2" : "Scream");
         break;
@@ -510,6 +556,7 @@ export class SpellControl {
 
   private focusOff() {
     const h = this.hero;
+    h.ResetHeroBoxSize(); // Focus Get Finish 2 / Focus Cancel 2: SetBoxCollider2DSize(Hero Box)
     h.cState.focusing = false;
     this.focusLines = false;
     this.stopDrain();
@@ -551,10 +598,10 @@ export class SpellControl {
 
   private tickDrain(dt: number) {
     if (!this.draining) return;
-    this.drainTimer += dt;
+    this.drainTimer = Math.fround(this.drainTimer + dt);
     while (this.drainTimer >= this.timePerDrain && this.draining) {
       this.drained++;
-      this.drainTimer -= this.timePerDrain;
+      this.drainTimer = Math.fround(this.drainTimer - this.timePerDrain);
       this.hero.TakeMP(1);
       if (this.drained === 33) {
         // "HeroCtrl-FocusCompleted" → FOCUS COMPLETED → Spore Cloud → Set HP Amount → Focus Heal
@@ -587,7 +634,8 @@ export class SpellControl {
     const dir: 1 | -1 = h.body.scaleX < 0 ? 1 : -1;
     const shaman = this.pd.equipped(CHARMS.shamanStone);
     const fb = new Fireball(this.lib, this.spellLevel >= 2, shaman, dir);
-    fb.x = h.body.x + 1.1683 * dir;
+    // Fireball Top spawns the ball at (+/-1.168, -0.543); Fireball2 Top at (+/-0.7, -0.543)
+    fb.x = h.body.x + (this.spellLevel >= 2 ? 0.7 : 1.1683) * dir;
     fb.y = h.body.y - 0.5428;
     this.fireballs.push(fb);
     const blast = new SpellObject(this.lib, this.spellLevel >= 2 ? "Blast Lv2" : "Blast", [], 0, AttackTypes.Spell, null, "triggers");
@@ -609,8 +657,8 @@ export class SpellControl {
     h.RelinquishControl();
     h.AffectedByGravityPublic(false);
     h.animCtrl.playOverride("Quake Antic");
-    const charge = new SpellObject(this.lib, "Quake Charge", [], 0, AttackTypes.Spell, { x: -0.612, y: 0.373 }, "triggers");
-    charge.scaleX = charge.scaleY = 3;
+    const charge = child(new SpellObject(this.lib, "Quake Charge", [], 0, AttackTypes.Spell, { x: -0.612, y: 0.373 }, "triggers"), 3, 3);
+    charge.cancelOnHit = true;
     this.objects.push(charge);
     this.go("Quake Antic");
   }

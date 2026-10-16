@@ -11,7 +11,9 @@ interface HudJson {
   sprites: { statics: Record<string, StaticMeta> };
   health: { positions: [number, number][]; maskScale: [number, number] };
   soul: { liquidWorldX: number; liquidWorldYAt0: number; liquidYPerMP: number; maskRect: { cx: number; cy: number; w: number; h: number }; cantHealTint: number[] };
-  elements: Record<string, { pos: [number, number]; scale: [number, number] }>;
+  elements: Record<string, { pos: [number, number]; scale: [number, number] }> & {
+    vessels?: { pos: [number, number]; scale: [number, number] }[];
+  };
 }
 
 export class Hud {
@@ -21,6 +23,8 @@ export class Hud {
   private lastHealth = -1;
   private flash: number[] = [];
   private scratch: HTMLCanvasElement | null = null;
+  /** Liquid tk2dSprite colour: "Liquid Control" eases 1 ↔ cantHealTint (0.431) over 0.2 s (linear). */
+  private liquidTint = 1;
 
   async load() {
     try {
@@ -46,18 +50,26 @@ export class Hud {
     this.soulShown = f.hero.playerData.MPCharge;
     this.lastHealth = f.hero.playerData.health;
     this.flash = [];
+    this.liquidTint = f.hero.playerData.MPCharge < 33 ? this.cantHealTint() : 1;
+  }
+
+  private cantHealTint() {
+    return this.data?.soul.cantHealTint?.[0] ?? 0.431;
   }
 
   draw(ctx: CanvasRenderingContext2D, f: Fight, dt: number) {
     const d = this.data;
     if (!d) return;
     const pd = f.hero.playerData;
-    const H = ctx.canvas.height;
-    const ppu = H / (2 * d.camera.orthographicSize);
+    // HUD camera rect = the scene camera viewport (ForceCameraAspect); orthographicSize × heightMult with
+    // Anchor TL moved up by the extra size, so the layout stays pinned to the viewport's top-left
+    const vp = f.viewport ?? { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height, heightMult: 1 };
+    const ortho = d.camera.orthographicSize;
+    const ppu = vp.h / (2 * ortho * vp.heightMult);
     const half = d.camera.halfWidthUnits16x9;
     // anchored top-left: HUD x is measured from the 16:9 left edge
-    const sx = (x: number) => (x + half) * ppu;
-    const sy = (y: number) => (d.camera.orthographicSize - y) * ppu;
+    const sx = (x: number) => vp.x + (x + half) * ppu;
+    const sy = (y: number) => vp.y + (ortho - y) * ppu;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
     const drawStatic = (name: string, x: number, y: number, scale = 1, alpha = 1) => {
@@ -74,6 +86,11 @@ export class Hud {
 
     // soul liquid rises 0.0171 units per MP, masked by the orb shape
     this.soulShown += (pd.MPCharge - this.soulShown) * Math.min(1, dt * 12);
+    {
+      const target = pd.MPCharge < 33 ? this.cantHealTint() : 1;
+      const step = ((1 - this.cantHealTint()) / 0.2) * dt;
+      this.liquidTint = target < this.liquidTint ? Math.max(target, this.liquidTint - step) : Math.min(target, this.liquidTint + step);
+    }
     const liq = this.img.soul_liquid, mask = this.img.soul_orb_mask, lm = d.sprites.statics.soul_liquid;
     const mr = d.soul.maskRect;
     if (liq && mask && lm && this.soulShown > 0.5) {
@@ -88,14 +105,17 @@ export class Hud {
       const ox = mr.cx - mr.w / 2, oy = mr.cy + mr.h / 2;
       const lscale = 1.4;
       s.drawImage(liq, (d.soul.liquidWorldX + lm.ox * lscale - ox) * ppu, (oy - (ly + lm.oy * lscale)) * ppu, (lm.w / lm.ppu) * lscale * ppu, (lm.h / lm.ppu) * lscale * ppu);
+      if (this.liquidTint < 0.999) {
+        // tk2dSprite colour multiply (can't heal: 0.431), keeping the liquid's own alpha
+        const v = Math.round(this.liquidTint * 255);
+        s.globalCompositeOperation = "multiply";
+        s.fillStyle = `rgb(${v},${v},${v})`;
+        s.fillRect(0, 0, W, Hh);
+        s.globalCompositeOperation = "destination-in";
+        s.drawImage(liq, (d.soul.liquidWorldX + lm.ox * lscale - ox) * ppu, (oy - (ly + lm.oy * lscale)) * ppu, (lm.w / lm.ppu) * lscale * ppu, (lm.h / lm.ppu) * lscale * ppu);
+      }
       s.globalCompositeOperation = "destination-in";
       s.drawImage(mask, 0, 0, W, Hh);
-      if (pd.MPCharge < 33) {
-        // greyed when you can't heal
-        s.globalCompositeOperation = "source-atop";
-        s.fillStyle = "rgba(0,0,0,0.45)";
-        s.fillRect(0, 0, W, Hh);
-      }
       ctx.drawImage(c, sx(ox), sy(oy));
     }
     // "Orb Full" glow when soul is full
@@ -103,13 +123,14 @@ export class Hud {
       const g = d.elements.soulOrbFull;
       if (g) drawStatic("soul_orb_glow0000", g.pos[0], g.pos[1], g.scale[0], 0.6);
     }
-    // soul vessels (reserve) — beside the orb
+    // soul vessels (reserve): Soul Orb/Vessels/Vessel 1..4 transforms from hud.json, scale 0.75
     const vessels = Math.round(pd.MPReserveMax / 33);
-    for (let i = 0; i < vessels; i++) {
+    const vpos = d.elements.vessels ?? [];
+    for (let i = 0; i < vessels && i < vpos.length; i++) {
       const amt = Math.max(0, Math.min(1, (pd.MPReserve - i * 33) / 33));
-      const vx = -10.75 + i * 0.62, vy = 5.62;
-      drawStatic("vessel_empty", vx, vy, 0.62);
-      if (amt > 0) drawStatic("vessel_full", vx, vy, 0.62, amt);
+      const [vx, vy] = vpos[i].pos, vs = vpos[i].scale[0];
+      drawStatic("vessel_empty", vx, vy, vs);
+      if (amt > 0) drawStatic("vessel_full", vx, vy, vs, amt);
     }
 
     // masks

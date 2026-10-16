@@ -39,7 +39,8 @@ export class HeroAnimationController {
   }
 
   UpdateState(newState: ActorStates) {
-    if (newState === this.actorState) return;
+    // controlEnabled == false while an FSM drives the animator
+    if (this.override !== null || newState === this.actorState) return;
     const cState = this.hero.cState;
     if (this.actorState === ActorStates.airborne && newState === ActorStates.idle && !this.playLanding) this.playLanding = true;
     if (this.actorState === ActorStates.running && newState === ActorStates.idle && !this.playRunToIdle && !cState.inWalkZone && !cState.attacking) {
@@ -67,6 +68,11 @@ export class HeroAnimationController {
     const h = this.hero;
     const cState = h.cState;
     const pd = h.playerData;
+    if (this.override) {
+      // controlEnabled == false: UpdateAnimation doesn't run; the FSM drives the animator
+      this.wasFacingRight = cState.facingRight;
+      return;
+    }
     if (this.playLanding) {
       a.play("Land");
       this.playLanding = false;
@@ -84,11 +90,6 @@ export class HeroAnimationController {
         if (!a.isPlaying("Death") && a.currentClip?.name !== "Death") a.play("Death");
       } else if (cState.recoilFrozen) a.play("Stun");
       else if (cState.recoiling) a.play("Recoil");
-      else if (this.override) a.play(this.override);
-    } else if (this.override) {
-      // controlEnabled == false: the FSM drives the animator; only facing is tracked
-      this.wasFacingRight = cState.facingRight;
-      return;
     } else if (cState.dashing) {
       if (h.dashingDown) {
         if (cState.shadowDashing) a.play(pd.equipped(CHARMS.sharpShadow) ? "Shadow Dash Down Sharp" : "Shadow Dash Down");
@@ -159,7 +160,9 @@ export class HeroAnimationController {
 
   PlayIdle() {
     const a = this.animator;
-    if (a.isPlaying("LookUp")) a.play("LookUpEnd");
+    const pd = this.hero.playerData;
+    if (pd.health === 1 && pd.healthBlue < 1) a.play(pd.equipped(CHARMS.furyOfTheFallen) ? "Idle" : "Idle Hurt");
+    else if (a.isPlaying("LookUp")) a.play("LookUpEnd");
     else if (a.isPlaying("LookDown")) a.play("LookDownEnd");
     else a.play("Idle");
   }

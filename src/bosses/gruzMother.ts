@@ -2,7 +2,7 @@
 // Every behaviour runs from the game's own PlayMaker FSMs (public/extracted/fsm/gruz/*.json).
 import { Layer, type Vec2 } from "../engine/physics";
 import { SpriteLibrary } from "../engine/tk2d";
-import { AttackTypes } from "../enemy/healthManager";
+import { AttackTypes, cardinalDirection } from "../enemy/healthManager";
 import type { Arena, Fight } from "../game/fight";
 import type { GO } from "../fsm/gameObject";
 import { FsmWorld, loadFsm } from "../fsm/fsmWorld";
@@ -143,7 +143,8 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   gruz.setAnimation(a.gruz, "Sleep");
   gruz.addBody(world, { offset: { x: 0.1484375, y: -0.8046875 }, size: { x: 3.515625, y: 1.515625 }, isTrigger: false }, 0);
   gruz.setPosition(99.92, 15.91);
-  gruz.audioClip = "big_fly_flying";
+  // the scene's AudioSource (loop) starts with no clip: "Buzz"/"Super End" assign big_fly_flying, "Charge" the charge loop
+  gruz.audioClip = null;
   gruz.audioLoop = true;
   const snore = g.create("Snore", gruz);
   snore.lx = -2.21;
@@ -161,11 +162,14 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     { x: 2.3523805141448975, y: 8.4249849319458 }, { x: 2.3686280250549316, y: -1.8892005681991577 },
     { x: -11.593976020812988, y: -1.976783037185669 }, { x: -11.285778999328613, y: 1.0972579717636108 },
   ];
-  w.addHealth(gruz, 90, {
+  const gruzHealth = w.addHealth(gruz, 90, {
     enemyType: 5,
     onHit: (_h, dir) => fx.infectedHit({ x: gruz.x, y: gruz.y - 0.5 }, dir),
     onDeath: (dir, type) => killGruz(gruz, dir, type),
   });
+  // prefab HealthManager: starts invincible (until Battle Range / Wake), no clang/recoil on blocked hits
+  gruzHealth.invincible = true;
+  gruzHealth.preventInvincibleEffect = true;
   w.addFsm(gruz, a.fsm["Giant Fly__Big Fly Control"]);
   w.addFsm(gruz, a.fsm["Giant Fly__bouncer_control"]);
   w.addFsm(snore, a.fsm["Snore__Snore Control"]);
@@ -186,6 +190,8 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     f.setAnimation(a.fly, "Fly");
     f.addBody(world, { offset: { x: 0.0390625, y: -0.03125 }, size: { x: 0.890625, y: 0.84375 }, isTrigger: false }, 0);
     f.setPosition(flySpawn.x + ox, flySpawn.y + oy);
+    // EnemyDetector child: layer 24 "Bouncer" box, solid against other flies' detectors
+    w.addDetector(f, { x: 0.07, y: -0.03 }, { x: 1.03, y: 1.01 }, 24);
     f.damageHero = { amount: 1, hazardType: 1, shadowDashHazard: false };
     f.recoil = { speedBase: 15, duration: 0.15, state: 0, dir: 0, speed: 0, time: 0, sweeping: false };
     f.battleScene = battle;
@@ -197,9 +203,13 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
 
   function killGruz(go: GO, dir: number | null, type: AttackTypes) {
     void type;
-    // EnemyDeathEffects: the pre-made corpse child is detached in place (no rigidbody), FreezeMoment(1)
+    // EnemyDeathEffects, enemyDeathType LargeInfected: the pre-made corpse child is detached in place (no
+    // rigidbody), corpse flashInfected, Death Puff Large, AverageShake, Death Wave Infected, 75-80 blood at
+    // 20-25, FreezeMoment(1). Its enemyDeathSwordClip / enemyDamageClip are empty, so the death itself is silent.
+    fx.cameraEvent("AverageShake");
+    fight.fx.wave(go.x, go.y); // the x2 spawn scale is overwritten by WaveEffectControl.Update before it renders
+    fx.particles("blood", { x: go.x, y: go.y }, 75 + Math.floor(Math.random() * 6), 20, 25, 0, 360);
     fight.freezeMomentType(1);
-    fight.sfx("enemy_death_sword");
     const corpse = g.create("Corpse Big Fly 1");
     corpse.layer = 26;
     corpse.lx = go.x;
@@ -216,26 +226,70 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   }
 
   function killFly(go: GO, dir: number | null) {
-    // EnemyDeathEffects (Infected): sounds, splat, corpse falls
-    fight.sfx("enemy_death_sword", 1);
-    fx.deathSplat({ x: go.x, y: go.y });
-    fight.cameraShake(0.12, 0.15);
-    fight.freezeMomentType(1);
+    const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+    // EnemyDeathEffects.EmitCorpse: corpse prefab (sharedassets40 #91) at the fly's position, z 0.008-0.009,
+    // scale sign copied from the fly, flung by the cardinal attack direction at corpseFlingSpeed 20
     const corpse = g.create("Corpse Fly");
     corpse.layer = 26;
-    corpse.lz = 0.0085;
-    corpse.sx = go.sx;
-    corpse.setAnimation(a.fly, "Death Air");
-    corpse.addBody(world, { offset: { x: 0, y: 0 }, size: { x: 0.6, y: 0.5 }, isTrigger: false }, 1);
+    corpse.lz = rnd(0.008, 0.009);
+    corpse.sx = Math.sign(go.sx) || 1;
+    corpse.setAnimation(a.fly, "Death Air"); // Corpse.Start
+    corpse.addBody(world, { offset: { x: 0.0078125, y: 0.0078125 }, size: { x: 0.765625, y: 0.984375 }, isTrigger: false }, 0.7);
     corpse.setPosition(go.x, go.y);
-    const ang = dir === 0 ? 60 : dir === 2 ? 120 : dir === 3 ? 270 : 90;
-    corpse.setVelocity(Math.cos((ang * Math.PI) / 180) * 10, Math.sin((ang * Math.PI) / 180) * 10);
-    corpse.onCollisionEnter.add((c) => {
-      if (c.normal.y > 0.5) {
+    corpse.bounceFactor = 0.7; // ObjectBounce
+    const card = dir === null ? -1 : cardinalDirection(dir);
+    let ang = 90, speed = 20;
+    if (card === 0) {
+      ang = 60;
+      corpse.sx = corpse.sx * Math.sign(go.sx); // corpseFacesRight = false
+    } else if (card === 2) {
+      ang = 120;
+      corpse.sx = corpse.sx * -1 * Math.sign(go.sx);
+    } else if (card === 3) ang = 270;
+    else if (card === 1) {
+      ang = rnd(75, 105);
+      speed *= 1.3;
+    }
+    if (dir === null) speed = 0;
+    corpse.setVelocity(Math.cos((ang * Math.PI) / 180) * speed, Math.sin((ang * Math.PI) / 180) * speed);
+    // SpinSelfSimple (spinFactor 15) 0.01 s after spawn: AddTorque(-vx * 15) on a 0.77 x 0.98 box of mass 1
+    const inertia = (0.765625 ** 2 + 0.984375 ** 2) / 12;
+    let spin = 0, spinDelay = 0.01;
+    // Corpse (breaker, smashBounces 3): every frame with a ground contact counts a bounce; the 3rd smashes it
+    let state: "air" | "dying" = "air", bounces = 0, bouncedThisFrame = false;
+    const onContact = (c: { normal: Vec2 }) => {
+      if (state !== "air" || c.normal.y <= 0.5 || bouncedThisFrame) return;
+      bounces++;
+      bouncedThisFrame = true;
+      if (bounces >= 3) {
+        // Smash: blood 6-8 at 10-20 between 75 and 105 degrees, "Death Land", stop
+        fx.particles("blood", { x: corpse.x, y: corpse.y }, 6 + Math.floor(Math.random() * 3), 10, 20, 75, 105);
         corpse.anim?.play("Death Land");
         corpse.setVelocity(0, 0);
+        state = "dying";
       }
-    });
+    };
+    corpse.onCollisionEnter.add(onContact);
+    corpse.onCollisionStay.add(onContact);
+    corpse.onUpdate = (dt) => {
+      bouncedThisFrame = false;
+      if (spinDelay > 0 && (spinDelay -= dt) <= 0) spin = ((-(corpse.body?.vx ?? 0) * 15 * 0.02) / inertia) * (180 / Math.PI);
+      spin *= 1 / (1 + 0.02 * 0.05 * 60 * dt); // angular damping 0.05
+      corpse.rot += spin * dt;
+      if (state === "dying" && !corpse.anim?.playing) corpse.destroy();
+      else if (state === "air" && corpse.y < -10) corpse.destroy();
+    };
+
+    // EmitInfectedEffects: death sword + damage sounds (pitch 0.75-1.25), corpse flash, Death Wave Infected,
+    // 8-10 blood at 15-20, Death Puff Med, EnemyKillShake; then FreezeMoment(1)
+    fight.sfx("enemy_death_sword", 1, rnd(0.75, 1.25));
+    fight.sfx("enemy_damage", 1, rnd(0.75, 1.25));
+    corpse.flash.play("flashInfected");
+    fight.fx.wave(go.x, go.y); // spawn scale 1.25 is overwritten by WaveEffectControl.Update
+    fx.particles("blood", { x: go.x, y: go.y }, 8 + Math.floor(Math.random() * 3), 15, 20, 0, 360);
+    fx.spawn("Death Puff Med", { x: go.x, y: go.y }, 0, 0);
+    fx.cameraEvent("EnemyKillShake");
+    fight.freezeMomentType(1);
     go.destroy();
   }
 
@@ -243,8 +297,9 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     if (prefab === "Corpse Big Fly Burster") {
       const bu = g.create("Corpse Big Fly Burster");
       bu.layer = 26;
-      bu.lz = 0.03;
-      bu.setAnimation(a.gruz, "Fall");
+      bu.lz = z;
+      bu.sx = bu.sy = 1.25; // prefab localScale; the corpse's "Blow" SetScale only overrides x
+      bu.setAnimation(a.gruz, "Fall"); // defaultClipId 10
       bu.addBody(world, { offset: { x: 0.046875, y: -0.6484375 }, size: { x: 2.4375, y: 1.703125 }, isTrigger: false }, 1);
       bu.setPosition(pos.x, pos.y);
       bu.bounceFactor = 0.5;

@@ -11,6 +11,10 @@ export class NailSlash {
   slashAngle = 0;
   longnail = false;
   mantis = false;
+  /** SetFury (Charm Effects "Fury" FSM) */
+  fury = false;
+  /** LimitSendEvents.previousColliderState */
+  limitPrev: boolean | undefined = undefined;
   scale: Vec2;
   readonly anim: SpriteAnimator;
   private stepCounter = 0;
@@ -41,6 +45,7 @@ export class NailSlash {
     } else {
       this.scale = { x, y };
     }
+    if (this.fury) clip = this.def.animName + " F";
     this.anim.play(clip);
     this.anim.playFromFrame(clip, 0);
     this.stepCounter = 0;
