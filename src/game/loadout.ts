@@ -70,11 +70,45 @@ const KEY = "hkbt.loadout.v1";
 export function loadLoadout(): Loadout {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...defaultLoadout(), ...JSON.parse(raw) };
+    if (raw) return sanitizeLoadout(JSON.parse(raw));
   } catch {
-    /* storage unavailable */
+    /* storage unavailable or corrupt */
   }
   return defaultLoadout();
+}
+
+/** Merge saved data over the defaults, keeping only valid values (old or hand-edited saves can't crash the app). */
+export function sanitizeLoadout(raw: unknown): Loadout {
+  const d = defaultLoadout();
+  if (!raw || typeof raw !== "object") return d;
+  const r = raw as Record<string, unknown>;
+  const int = (v: unknown, lo: number, hi: number, def: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : def;
+  const bools = <T extends Record<string, boolean>>(def: T, v: unknown): T => {
+    const out = { ...def };
+    if (v && typeof v === "object") for (const k of Object.keys(def)) if (typeof (v as Record<string, unknown>)[k] === "boolean") (out as Record<string, boolean>)[k] = (v as Record<string, boolean>)[k];
+    return out;
+  };
+  const sp = (r.spells && typeof r.spells === "object" ? r.spells : {}) as Record<string, unknown>;
+  const l: Loadout = {
+    abilities: bools(d.abilities, r.abilities),
+    spells: {
+      fireball: int(sp.fireball, 0, 2, d.spells.fireball) as 0 | 1 | 2,
+      quake: int(sp.quake, 0, 2, d.spells.quake) as 0 | 1 | 2,
+      scream: int(sp.scream, 0, 2, d.spells.scream) as 0 | 1 | 2,
+    },
+    nailArts: bools(d.nailArts, r.nailArts),
+    nailLevel: int(r.nailLevel, 0, 4, d.nailLevel) as Loadout["nailLevel"],
+    masks: int(r.masks, 5, 9, d.masks),
+    soulVessels: int(r.soulVessels, 0, 3, d.soulVessels),
+    notches: int(r.notches, 3, 11, d.notches),
+    charms: Array.isArray(r.charms)
+      ? [...new Set(r.charms.filter((c): c is number => Number.isInteger(c) && c >= 1 && c <= 40))]
+      : [],
+    overcharmed: false,
+  };
+  l.overcharmed = notchesUsed(l) > l.notches;
+  return l;
 }
 
 export function saveLoadout(l: Loadout) {

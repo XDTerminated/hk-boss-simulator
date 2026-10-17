@@ -8,6 +8,7 @@ import {
   CHARMS, type Loadout, loadLoadout, NAIL_NAMES, notchesUsed, saveLoadout, SPELL_NAMES,
 } from "../game/loadout";
 import { clear, h } from "./dom";
+import { clearBossTitles } from "../render/effects";
 import { FxLayer } from "../render/fx";
 import { Hud } from "./hud";
 import { icon } from "./icons";
@@ -28,6 +29,8 @@ export class App {
   private last = 0;
   private infoEl: HTMLElement;
   showInfo = false;
+  /** Set when the pause menu closes: ignore Pause until it has been released. */
+  private pauseLatch = false;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -50,8 +53,8 @@ export class App {
   }
 
   async init() {
+    void this.audio.loadBank("/extracted/audio/ui", "ui", 2); // menu sounds first
     void this.audio.loadBank("/extracted/audio/knight", "knight");
-    void this.audio.loadBank("/extracted/audio/ui", "ui");
     await this.hud.load();
     this.showTitle();
   }
@@ -59,6 +62,8 @@ export class App {
   // ----------------------------------------------------------------- loop
 
   private loop(t: number) {
+    // schedule the next frame first: an exception in one frame must not stop the game for good
+    requestAnimationFrame((tt) => this.loop(tt));
     const dt = this.last ? (t - this.last) / 1000 : 1 / 60;
     this.last = t;
     this.resize();
@@ -67,10 +72,13 @@ export class App {
       this.hud.draw(this.ctx, this.fight, dt);
       this.fight.drawBlanker(this.ctx);
       this.updateInfo();
+      const pause = this.input.actions.pause;
+      if (this.pauseLatch && !pause.isPressed) this.pauseLatch = false;
+      if (!this.nav && !this.pauseLatch && pause.wasPressed && !this.fight.debug.paused) this.showPause();
     } else {
       this.drawMenuBackdrop();
+      if (this.infoEl.textContent) this.infoEl.textContent = "";
     }
-    requestAnimationFrame((tt) => this.loop(tt));
   }
 
   private resize() {
@@ -176,10 +184,15 @@ export class App {
         class: `charm ${on ? "on" : ""} ${c.implemented ? "" : "unimpl"}`, "data-nav": true, "data-row": true, "data-key": `charm${c.id}`,
         title: `${c.name} — ${c.cost} notch${c.cost === 1 ? "" : "es"}${c.implemented ? "" : " (effect not simulated yet)"}`,
         onclick: () => {
+          // as in the game: a charm can be equipped only while a notch is free (so at most one charm overcharms)
+          if (!on && notchesUsed(l) >= l.notches) {
+            this.uiSound("charm_click_in");
+            return;
+          }
           l.charms = on ? l.charms.filter((x) => x !== c.id) : [...l.charms, c.id];
           l.overcharmed = notchesUsed(l) > l.notches;
           save();
-          this.uiSound(on ? "ui_charm_unequip" : "ui_charm_equip");
+          this.uiSound(on ? "charm_click_in" : "charm_click_in");
           rerender(`charm${c.id}`);
         },
       }, icon(`charm_${c.id}`, c.name), h("span", { class: "cost" }, "●".repeat(c.cost)));
@@ -269,6 +282,7 @@ export class App {
     }
     clear(this.ui);
     this.ui.hidden = true;
+    this.input.reset();
     this.input.enabled = true;
     const fx = new FxLayer(this.hitFxLib);
     await fx.loadCrack();
@@ -283,16 +297,18 @@ export class App {
 
   /** Leave the current fight: silence every sound it started. */
   private dropFight() {
+    this.fight?.dispose();
     this.fight = null;
     this.audio.endSession(0.25);
+    this.audio.stopMusic(0.5); // also cancels music still waiting for its clip to download
+    clearBossTitles();
+    this.input.reset();
   }
 
   private fightKey(e: KeyboardEvent) {
     const b = this.input.bindings;
-    if (b.pause.keys.includes(e.code) && !e.repeat) {
-      e.preventDefault();
-      this.showPause();
-    }
+    // (pause is polled from the game's input in loop(), so gamepad and mouse bindings work too)
+    if (b.pause.keys.includes(e.code)) e.preventDefault();
     if (e.code === "F1") {
       e.preventDefault();
       this.showInfo = !this.showInfo;
@@ -305,20 +321,24 @@ export class App {
     if (!f || f.ended || f.hero.cState.dead) return; // Die(): playerData.disablePause = true
     f.debug.paused = true;
     this.input.enabled = false;
-    this.audio.ctx.suspend();
+    this.input.reset();
+    this.audio.setSessionMuted(true);
+    // (a boss title on screen stays: it runs on scaled game time, so it freezes with the fight)
     const resume = () => {
       this.unmount();
       this.screen = "fight";
       f.debug.paused = false;
+      this.input.reset();
       this.input.enabled = true;
-      void this.audio.ctx.resume();
+      this.pauseLatch = true; // the key that closed the menu may still be held
+      this.audio.setSessionMuted(false);
     };
     const speeds = [1, 0.5, 0.25];
     const el = h("div", { class: "screen pause" },
       this.title("Paused"),
       h("nav", { class: "menu" },
         this.item("Resume", resume),
-        this.item("Restart Fight", () => { void this.audio.ctx.resume(); this.boss && void this.startFight(this.boss); }),
+        this.item("Restart Fight", () => { this.boss && void this.startFight(this.boss); }),
         this.item(`Game Speed: ${f.debug.timeScale}×`, () => {
           f.debug.timeScale = speeds[(speeds.indexOf(f.debug.timeScale) + 1) % speeds.length];
           this.showPauseAgain();
@@ -329,8 +349,8 @@ export class App {
           this.showPauseAgain();
         }),
         this.item("Controls", () => this.showControls(() => this.showPauseAgain())),
-        this.item("Equipment", () => { void this.audio.ctx.resume(); this.dropFight(); this.showEquipment(); }),
-        this.item("Quit to Title", () => { void this.audio.ctx.resume(); this.dropFight(); this.showTitle(); }),
+        this.item("Equipment", () => { this.dropFight(); this.showEquipment(); }),
+        this.item("Quit to Title", () => { this.dropFight(); this.showTitle(); }),
       ),
     );
     this.mount("fight", el, resume);
@@ -362,8 +382,14 @@ export class App {
         this.item("Quit to Title", () => { this.dropFight(); this.showTitle(); }),
       ),
     );
-    // let the final moment render behind the results panel
-    setTimeout(() => this.mount("fight", el, () => { this.dropFight(); this.showBosses(); }), won ? 1200 : 300);
+    // let the final moment render behind the results panel, then freeze the fight (it keeps rendering, not simulating)
+    const fight = this.fight;
+    setTimeout(() => {
+      if (this.fight !== fight) return; // left already
+      if (fight) fight.debug.paused = true;
+      this.audio.stopSessionLoops(0.3);
+      this.mount("fight", el, () => { this.dropFight(); this.showBosses(); });
+    }, won ? 1200 : 300);
   }
 
   // ---- controls

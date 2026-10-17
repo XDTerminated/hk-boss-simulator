@@ -39,6 +39,8 @@ export interface HealthManagerHooks {
   onDeath?(attackDirection: number | null, attackType: AttackTypes): void;
   hero: { SoulGain(): void; recoilLeft(): void; recoilRight(): void };
   freezeMoment(type: number): void;
+  /** HealthManager.sendHitTo: "HIT" sent to another object (FK's Head forwards its hits to the body). */
+  sendHitTo?(): void;
 }
 
 export class HealthManager {
@@ -100,6 +102,7 @@ export class HealthManager {
     this.hooks.sendEvent("HIT");
     h.source.sendEvent?.("HIT LANDED");
     this.hooks.sendEvent("TOOK DAMAGE");
+    this.hooks.sendHitTo?.();
     if (h.attackType === AttackTypes.Nail && this.enemyType !== 3 && this.enemyType !== 6) this.hooks.hero.SoulGain();
     this.hooks.onHitEffects?.(h, num);
     this.SubtractHealth(roundToInt(h.damageDealt * h.multiplier));
@@ -129,6 +132,14 @@ export class HealthManager {
     }
     this.isDead = true;
     this.hooks.onDeath?.(attackDirection, attackType);
+    this.SendDeathEvent();
+  }
+
+  /** HealthManager.OnDeath subscribers (SendDeathEvent). */
+  readonly onDeathEvent: (() => void)[] = [];
+
+  SendDeathEvent() {
+    for (const h of this.onDeathEvent) h();
   }
 
   /** GameObject tagged "Spell Vulnerable": spells and Sharp Shadow ignore its invincibility. */

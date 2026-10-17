@@ -7,6 +7,10 @@
 //  - OnCollisionEnter2D / Stay2D / Exit2D with contact normals (pointing from the other collider to us)
 //  - Physics2D.Raycast / BoxCast with queriesStartInColliders = false
 //  - trigger overlap tests (polygon vs box) for hitboxes
+//  - free-rotation bodies (rotated boxes, polygons, circles) with Box2D's contact solver: see rigid.ts
+import { Rigid, type RigidShape } from "./rigid";
+
+export type { RigidShape };
 
 export const Layer = {
   TERRAIN: 8,
@@ -47,7 +51,18 @@ export interface Collider {
   noContact?: boolean;
   /** PhysicsMaterial2D friction (Physics2D's default material, FrictionlessSurface, is 0). */
   friction?: number;
+  /** Exact convex shape in world space when it isn't an axis-aligned box (a rotated BoxCollider2D); `box` bounds it. */
+  poly?: Vec2[];
+  /**
+   * Its box is moved or replaced at runtime (FK Terrain Block): kept out of World's static grid. Colliders attached
+   * to a body count as moving too. A static collider whose box changes must set this.
+   */
+  movable?: boolean;
 }
+
+/** World broad-phase grid cell size (units). */
+const CELL = 4;
+const cellKey = (gx: number, gy: number) => (gx + 32768) * 65536 + (gy + 32768);
 
 export interface RayHit { point: Vec2; distance: number; collider: Collider; normal: Vec2 }
 
@@ -55,6 +70,22 @@ export interface ContactEvent { collider: Collider; normal: Vec2 }
 
 export function boxCenter(b: Box): Vec2 {
   return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+}
+
+/**
+ * Physics2DSettings.m_LayerCollisionMatrix (globalgamemanagers): bit j of row i set = layers i and j interact
+ * (contacts and trigger messages). Layer names: 8 Terrain, 9 Player, 11 Enemies, 12 Projectiles, 13 Hero Detector,
+ * 15 Enemy Detector, 17 Attack, 18 Particle, 20 Hero Box, 22 Enemy Attack, 24 Bouncer, 26 Corpse.
+ */
+export const LAYER_COLLISION_MATRIX = [
+  134221807, 134221807, 134217931, 4294967295, 456, 134217931, 4294967295, 4294967295, 206462939, 35661259, 4043,
+  2989655499, 2425487816, 712, 33554888, 134219976, 4194504, 2184845768, 403702216, 940704200, 139335880, 136448712,
+  2282815944, 142610632, 419430600, 201476808, 436208072, 268206575, 84678856, 537397448, 200, 4331720,
+];
+
+/** Physics2D.GetIgnoreLayerCollision, inverted. */
+export function layersCollide(a: number, b: number) {
+  return ((LAYER_COLLISION_MATRIX[a] >>> b) & 1) === 1;
 }
 
 export function layerMask(...layers: number[]) {
@@ -69,13 +100,87 @@ export class World {
     return c;
   }
 
+  // ---- broad phase: a uniform grid over the static colliders (rebuilt when the collider list changes); colliders
+  // that move (attached to a body, or flagged `movable`) and huge ones are always candidates
+  private grid = new Map<number, number[]>();
+  private gridOf: Collider[] | null = null;
+  private gridLen = -1;
+  private loose: number[] = [];
+  private stamp = new Uint32Array(0);
+  private stampId = 0;
+  private qScratch: number[] = [];
+
+  private rebuildGrid() {
+    this.grid.clear();
+    this.loose = [];
+    this.gridOf = this.colliders;
+    this.gridLen = this.colliders.length;
+    this.stamp = new Uint32Array(this.colliders.length);
+    this.stampId = 0;
+    for (let i = 0; i < this.colliders.length; i++) {
+      const c = this.colliders[i], b = c.box;
+      const gx0 = Math.floor(b.x0 / CELL), gx1 = Math.floor(b.x1 / CELL), gy0 = Math.floor(b.y0 / CELL), gy1 = Math.floor(b.y1 / CELL);
+      if (c.body || c.movable || (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 64 || !Number.isFinite(gx0 + gx1 + gy0 + gy1)) {
+        this.loose.push(i);
+        continue;
+      }
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gy = gy0; gy <= gy1; gy++) {
+          const k = cellKey(gx, gy);
+          let l = this.grid.get(k);
+          if (!l) this.grid.set(k, (l = []));
+          l.push(i);
+        }
+      }
+    }
+  }
+
+  /**
+   * Colliders whose cells overlap the region (callers still test the boxes), in `colliders` order so ties resolve
+   * exactly as a full scan would. The returned array is reused by the next call.
+   */
+  query(x0: number, y0: number, x1: number, y1: number): Collider[] {
+    if (this.gridOf !== this.colliders || this.gridLen !== this.colliders.length) this.rebuildGrid();
+    const out = this.qOut;
+    out.length = 0;
+    const idx = this.qScratch;
+    idx.length = 0;
+    if (++this.stampId === 0xffffffff) { this.stamp.fill(0); this.stampId = 1; }
+    const s = this.stampId, st = this.stamp;
+    const gx0 = Math.floor(x0 / CELL), gx1 = Math.floor(x1 / CELL), gy0 = Math.floor(y0 / CELL), gy1 = Math.floor(y1 / CELL);
+    if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 256 || !Number.isFinite(gx0 + gx1 + gy0 + gy1)) {
+      for (const c of this.colliders) out.push(c);
+      return out;
+    }
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const l = this.grid.get(cellKey(gx, gy));
+        if (l) for (const i of l) if (st[i] !== s) { st[i] = s; idx.push(i); }
+      }
+    }
+    for (const i of this.loose) idx.push(i);
+    if (idx.length > 1) idx.sort((a, b) => a - b);
+    for (const i of idx) out.push(this.colliders[i]);
+    return out;
+  }
+  private qOut: Collider[] = [];
+
+  /** A collider's box was replaced or became movable: rebuild the broad-phase grid on the next query. */
+  invalidate() {
+    this.gridOf = null;
+  }
+
   /** Physics2D.Raycast. `dir` need not be normalised (Unity normalises it). */
   raycast(origin: Vec2, dir: Vec2, distance: number, mask: number): RayHit | null {
     const len = Math.hypot(dir.x, dir.y);
     if (len === 0) return null;
     const d = { x: dir.x / len, y: dir.y / len };
     let best: RayHit | null = null;
-    for (const c of this.colliders) {
+    const ex = origin.x + d.x * distance, ey = origin.y + d.y * distance;
+    const qx0 = Math.min(origin.x, ex), qx1 = Math.max(origin.x, ex), qy0 = Math.min(origin.y, ey), qy1 = Math.max(origin.y, ey);
+    for (const c of this.query(qx0, qy0, qx1, qy1)) {
+      const cb = c.box;
+      if (cb.x1 < qx0 || cb.x0 > qx1 || cb.y1 < qy0 || cb.y0 > qy1) continue; // broad phase: ray segment bounds
       if (!(mask & (1 << c.layer)) || c.enabled === false || c.noQuery) continue;
       const hit = rayBox(origin, d, distance, c.box);
       if (hit && (!best || hit.t < best.distance)) {
@@ -140,59 +245,91 @@ export class Body {
   scaleX = 1;
   /** PhysicsMaterial2D friction of this body's collider (0 = FrictionlessSurface, e.g. the Knight). */
   friction = 0;
+  /** Rigidbody2D.isKinematic: moves only by its velocity, no gravity, no contacts. */
+  kinematic = false;
   /** Previous physics position, for Rigidbody2D interpolation when rendering. */
   prevX = 0;
   prevY = 0;
+  /**
+   * Free rotation (Rigidbody2D without freezeRotation): rotated convex/circle shapes solved like Box2D (rigid.ts);
+   * vx/vy are then the centre-of-mass velocity. null = rotation frozen: the axis-aligned box path below.
+   */
+  rigid: Rigid | null = null;
   private contacts = new Map<Collider, Vec2>();
 
   constructor(public offset: Vec2, public size: Vec2, public edgeRadius = 0, public collideMask = layerMask(Layer.TERRAIN)) {}
 
   /** Collider2D.bounds */
   get bounds(): Box {
+    if (this.rigid) return this.rigid.bounds(this);
     const cx = this.x + this.offset.x * this.scaleX, cy = this.y + this.offset.y;
     const hx = this.size.x / 2 + this.edgeRadius, hy = this.size.y / 2 + this.edgeRadius;
     return { x0: cx - hx, y0: cy - hy, x1: cx + hx, y1: cy + hy };
   }
 
+  /** Free the rotation with these collider shapes (body space: pivot origin, scale applied, unrotated). */
+  setRigidShapes(shapes: RigidShape[]) {
+    if (!this.rigid) this.rigid = new Rigid();
+    this.rigid.setShapes(this, shapes);
+  }
+
   /** One physics step. Returns collision callbacks in Unity order (enter, stay, exit). */
   step(world: World, dt: number) {
+    if (this.rigid) return this.rigid.step(this, world, dt, GRAVITY);
     this.prevX = this.x;
     this.prevY = this.y;
+    if (this.kinematic) {
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      return NO_CONTACTS;
+    }
     this.vy += GRAVITY * this.gravityScale * dt;
 
-    const solids = world.colliders.filter((c) => !c.isTrigger && c.enabled !== false && !c.noContact && c.body !== this && this.collideMask & (1 << c.layer));
     const b0 = this.bounds;
     const hx = (b0.x1 - b0.x0) / 2, hy = (b0.y1 - b0.y0) / 2;
     let cx = (b0.x0 + b0.x1) / 2, cy = (b0.y0 + b0.y1) / 2;
 
-    [cx, cy] = this.depenetrate(solids, hx, hy, cx, cy);
+    // broad phase: only solids near the swept box can matter this step (scenes have hundreds of colliders)
+    const mx = Math.abs(this.vx * dt) + SKIN + 0.1, my = Math.abs(this.vy * dt) + SKIN + 0.1;
+    const rx0 = b0.x0 - mx, rx1 = b0.x1 + mx, ry0 = b0.y0 - my, ry1 = b0.y1 + my;
+    const solids = this.solidsScratch;
+    solids.length = 0;
+    for (const c of world.query(rx0, ry0, rx1, ry1)) {
+      const b = c.box;
+      if (b.x1 < rx0 || b.x0 > rx1 || b.y1 < ry0 || b.y0 > ry1) continue;
+      if (c.isTrigger || c.enabled === false || c.noContact || c.body === this || !(this.collideMask & (1 << c.layer))) continue;
+      solids.push(c);
+    }
+
+    [cx, cy] = this.depenetrate(world, solids, hx, hy, cx, cy);
 
     let remaining = 1;
     for (let iter = 0; iter < 4 && remaining > 0; iter++) {
       const dx = this.vx * dt * remaining, dy = this.vy * dt * remaining;
       if (dx === 0 && dy === 0) break;
-      let bestT = Infinity, bestN: Vec2 | null = null, bestE: Box | null = null, bestC: Collider | null = null;
-      for (const s of solids) {
-        const e = { x0: s.box.x0 - hx - SKIN, y0: s.box.y0 - hy - SKIN, x1: s.box.x1 + hx + SKIN, y1: s.box.y1 + hy + SKIN };
-        const hit = sweep(cx, cy, dx, dy, e);
-        if (hit && hit.t < bestT) { bestT = hit.t; bestN = hit.n; bestE = e; bestC = s; }
+      let bestT = Infinity, bestNx = 0, bestNy = 0, bestC: Collider | null = null;
+      for (const sd of solids) {
+        const sb = sd.box;
+        const t = sweep(cx, cy, dx, dy, sb.x0 - hx - SKIN, sb.y0 - hy - SKIN, sb.x1 + hx + SKIN, sb.y1 + hy + SKIN);
+        if (t >= 0 && t < bestT) { bestT = t; bestNx = sweepNx; bestNy = sweepNy; bestC = sd; }
       }
-      if (!bestN || !bestE) {
+      if (!bestC) {
         cx += dx; cy += dy;
         break;
       }
       cx += dx * bestT; cy += dy * bestT;
       // snap exactly onto the skin boundary so later strict tests are stable
-      if (bestN.x < 0) cx = bestE.x0; else if (bestN.x > 0) cx = bestE.x1;
-      if (bestN.y < 0) cy = bestE.y0; else if (bestN.y > 0) cy = bestE.y1;
+      const eb = bestC.box;
+      if (bestNx < 0) cx = eb.x0 - hx - SKIN; else if (bestNx > 0) cx = eb.x1 + hx + SKIN;
+      if (bestNy < 0) cy = eb.y0 - hy - SKIN; else if (bestNy > 0) cy = eb.y1 + hy + SKIN;
       // Box2D contact: the normal impulse removes the approaching velocity; friction (mixed as sqrt(a * b)) can
       // remove at most mu times that from the tangential velocity
-      const mu = Math.sqrt(this.friction * (bestC?.friction ?? 0));
-      if (bestN.x !== 0 && this.vx * bestN.x < 0) {
+      const mu = Math.sqrt(this.friction * (bestC.friction ?? 0));
+      if (bestNx !== 0 && this.vx * bestNx < 0) {
         if (mu > 0) this.vy -= Math.sign(this.vy) * Math.min(Math.abs(this.vy), mu * Math.abs(this.vx));
         this.vx = 0;
       }
-      if (bestN.y !== 0 && this.vy * bestN.y < 0) {
+      if (bestNy !== 0 && this.vy * bestNy < 0) {
         if (mu > 0) this.vx -= Math.sign(this.vx) * Math.min(Math.abs(this.vx), mu * Math.abs(this.vy));
         this.vy = 0;
       }
@@ -204,64 +341,103 @@ export class Body {
     return this.updateContacts(solids);
   }
 
-  private depenetrate(solids: Collider[], hx: number, hy: number, cx: number, cy: number): [number, number] {
-    for (const s of solids) {
-      const px = Math.min(cx + hx - s.box.x0, s.box.x1 - (cx - hx));
-      const py = Math.min(cy + hy - s.box.y0, s.box.y1 - (cy - hy));
-      if (px <= 1e-6 || py <= 1e-6) continue;
-      if (px < py) {
-        const dir = cx < (s.box.x0 + s.box.x1) / 2 ? -1 : 1;
-        cx += dir * (px + SKIN);
-      } else {
-        const dir = cy < (s.box.y0 + s.box.y1) / 2 ? -1 : 1;
-        cy += dir * (py + SKIN);
+  private solidsScratch: Collider[] = [];
+
+  /**
+   * Push the box out of solids it starts inside (a collider that appeared over it, e.g. a platform turning solid).
+   * Every exit of every overlapped solid is a candidate; the nearest one that leaves the box clear of all solids
+   * wins, so a thin floor below is never tunnelled through. Overlaps up to DEPEN_TOL are resting contacts, not
+   * penetration. If nothing is clear, the box goes up over the highest overlapped solid.
+   */
+  private depenetrate(world: World, solids: Collider[], hx: number, hy: number, cx: number, cy: number): [number, number] {
+    const pen = (b: Box, x: number, y: number) =>
+      Math.min(Math.min(x + hx - b.x0, b.x1 - (x - hx)), Math.min(y + hy - b.y0, b.y1 - (y - hy)));
+    const overlapped = solids.filter((sd) => pen(sd.box, cx, cy) > DEPEN_TOL);
+    if (!overlapped.length) return [cx, cy];
+    // (rare: checks every solid in the world, since an exit can land outside this step's broad-phase region)
+    const clear = (x: number, y: number) => {
+      for (const o of world.colliders) {
+        if (o.isTrigger || o.enabled === false || o.noContact || o.body === this || !(this.collideMask & (1 << o.layer))) continue;
+        if (pen(o.box, x, y) > DEPEN_TOL) return false;
       }
+      return true;
+    };
+    const exits: [number, number][] = [];
+    for (const sd of overlapped) {
+      const b = sd.box;
+      exits.push([b.x0 - hx - SKIN, cy], [b.x1 + hx + SKIN, cy], [cx, b.y0 - hy - SKIN], [cx, b.y1 + hy + SKIN]);
     }
-    return [cx, cy];
+    exits.sort((e1, e2) => Math.abs(e1[0] - cx) + Math.abs(e1[1] - cy) - (Math.abs(e2[0] - cx) + Math.abs(e2[1] - cy)));
+    const best = exits.find(([x, y]) => clear(x, y));
+    if (best) return best;
+    return [cx, Math.max(...overlapped.map((sd) => sd.box.y1)) + hy + SKIN];
   }
+
+  private contactsNext = new Map<Collider, Vec2>();
 
   private updateContacts(solids: Collider[]) {
     const b = this.bounds;
-    const now = new Map<Collider, Vec2>();
-    for (const s of solids) {
-      const gapX = Math.max(s.box.x0 - b.x1, b.x0 - s.box.x1);
-      const gapY = Math.max(s.box.y0 - b.y1, b.y0 - s.box.y1);
+    const now = this.contactsNext;
+    now.clear();
+    for (const sd of solids) {
+      const gapX = Math.max(sd.box.x0 - b.x1, b.x0 - sd.box.x1);
+      const gapY = Math.max(sd.box.y0 - b.y1, b.y0 - sd.box.y1);
       if (gapY <= SKIN + TOUCH_EPS && gapX < -1e-4) {
-        now.set(s, { x: 0, y: b.y0 >= s.box.y1 - TOUCH_EPS - SKIN ? 1 : -1 });
+        now.set(sd, b.y0 >= sd.box.y1 - TOUCH_EPS - SKIN ? N_UP : N_DOWN);
       } else if (gapX <= SKIN + TOUCH_EPS && gapY < -1e-4) {
-        now.set(s, { x: b.x0 >= s.box.x1 - TOUCH_EPS - SKIN ? 1 : -1, y: 0 });
+        now.set(sd, b.x0 >= sd.box.x1 - TOUCH_EPS - SKIN ? N_RIGHT : N_LEFT);
       }
     }
+    if (now.size === 0 && this.contacts.size === 0) return NO_CONTACTS;
     const enter: ContactEvent[] = [], stay: ContactEvent[] = [], exit: ContactEvent[] = [];
     for (const [c, n] of now) (this.contacts.has(c) ? stay : enter).push({ collider: c, normal: n });
     for (const [c, n] of this.contacts) if (!now.has(c)) exit.push({ collider: c, normal: n });
+    // swap the two maps instead of allocating a new one each step
+    this.contactsNext = this.contacts;
     this.contacts = now;
     return { enter, stay, exit };
   }
 }
 
-/** Swept point vs expanded box. Strict containment on the non-moving axis avoids snagging on seams. */
-function sweep(cx: number, cy: number, dx: number, dy: number, e: Box): { t: number; n: Vec2 } | null {
+/** Overlap treated as resting contact rather than penetration by depenetrate(). */
+const DEPEN_TOL = 0.02;
+
+const NO_CONTACTS: { enter: ContactEvent[]; stay: ContactEvent[]; exit: ContactEvent[] } = Object.freeze({ enter: [], stay: [], exit: [] }) as never;
+const N_UP: Vec2 = Object.freeze({ x: 0, y: 1 });
+const N_DOWN: Vec2 = Object.freeze({ x: 0, y: -1 });
+const N_RIGHT: Vec2 = Object.freeze({ x: 1, y: 0 });
+const N_LEFT: Vec2 = Object.freeze({ x: -1, y: 0 });
+
+/** Normal of the last successful sweep() (module scratch: no allocation per test). */
+let sweepNx = 0, sweepNy = 0;
+
+/**
+ * Swept point vs expanded box (x0..x1, y0..y1). Strict containment on the non-moving axis avoids snagging on seams.
+ * Returns the time of impact in [0, 1] (normal in sweepNx/sweepNy) or -1.
+ */
+function sweep(cx: number, cy: number, dx: number, dy: number, x0: number, y0: number, x1: number, y1: number): number {
   const EPS = 1e-7;
-  let tmin = -Infinity, tmax = Infinity, n: Vec2 = { x: 0, y: 0 };
+  let tmin = -Infinity, tmax = Infinity, nx = 0, ny = 0;
   if (dx === 0) {
-    if (!(cx > e.x0 + EPS && cx < e.x1 - EPS)) return null;
+    if (!(cx > x0 + EPS && cx < x1 - EPS)) return -1;
   } else {
-    const t1 = (e.x0 - cx) / dx, t2 = (e.x1 - cx) / dx;
+    const t1 = (x0 - cx) / dx, t2 = (x1 - cx) / dx;
     const lo = Math.min(t1, t2), hi = Math.max(t1, t2);
-    if (lo > tmin) { tmin = lo; n = { x: dx > 0 ? -1 : 1, y: 0 }; }
+    if (lo > tmin) { tmin = lo; nx = dx > 0 ? -1 : 1; ny = 0; }
     tmax = Math.min(tmax, hi);
   }
   if (dy === 0) {
-    if (!(cy > e.y0 + EPS && cy < e.y1 - EPS)) return null;
+    if (!(cy > y0 + EPS && cy < y1 - EPS)) return -1;
   } else {
-    const t1 = (e.y0 - cy) / dy, t2 = (e.y1 - cy) / dy;
+    const t1 = (y0 - cy) / dy, t2 = (y1 - cy) / dy;
     const lo = Math.min(t1, t2), hi = Math.max(t1, t2);
-    if (lo > tmin) { tmin = lo; n = { x: 0, y: dy > 0 ? -1 : 1 }; }
+    if (lo > tmin) { tmin = lo; nx = 0; ny = dy > 0 ? -1 : 1; }
     tmax = Math.min(tmax, hi);
   }
-  if (tmax <= tmin + EPS || tmin < -EPS || tmin > 1) return null;
-  return { t: Math.max(0, tmin), n };
+  if (tmax <= tmin + EPS || tmin < -EPS || tmin > 1) return -1;
+  sweepNx = nx;
+  sweepNy = ny;
+  return Math.max(0, tmin);
 }
 
 /** Any (possibly concave) simple polygon vs axis-aligned box, e.g. a PolygonCollider2D trigger like Battle Range. */
@@ -281,6 +457,32 @@ export function polygonOverlapsBox(poly: Vec2[], b: Box): boolean {
   return false;
 }
 
+/** Any two simple polygons (concave allowed, e.g. Battle Range vs a spinning barrel's rotated box). */
+export function polygonsOverlap(a: Vec2[], b: Vec2[]): boolean {
+  if (pointInPolygon(a[0], b) || pointInPolygon(b[0], a)) return true;
+  for (let i = 0, j = a.length - 1; i < a.length; j = i++) {
+    for (let k = 0, l = b.length - 1; k < b.length; l = k++) if (segmentsCross(a[j], a[i], b[l], b[k])) return true;
+  }
+  return false;
+}
+
+function pointInPolygon(p: Vec2, poly: Vec2[]) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], c = poly[j];
+    if ((a.y > p.y) !== (c.y > p.y) && p.x < ((c.x - a.x) * (p.y - a.y)) / (c.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+function segmentsCross(p: Vec2, q: Vec2, r: Vec2, s: Vec2) {
+  const d = (q.x - p.x) * (s.y - r.y) - (q.y - p.y) * (s.x - r.x);
+  if (d === 0) return false;
+  const t = ((r.x - p.x) * (s.y - r.y) - (r.y - p.y) * (s.x - r.x)) / d;
+  const u = ((r.x - p.x) * (q.y - p.y) - (r.y - p.y) * (q.x - p.x)) / d;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+}
+
 function segmentHitsBox(p: Vec2, q: Vec2, b: Box): boolean {
   let t0 = 0, t1 = 1;
   const dx = q.x - p.x, dy = q.y - p.y;
@@ -295,6 +497,32 @@ function segmentHitsBox(p: Vec2, q: Vec2, b: Box): boolean {
     }
   }
   return true;
+}
+
+/** SAT test: two convex polygons (world space). */
+export function polyOverlapsPoly(a: Vec2[], b: Vec2[]): boolean {
+  for (const poly of [a, b]) {
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i], q = poly[(i + 1) % poly.length];
+      const ax = -(q.y - p.y), ay = q.x - p.x;
+      let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (const v of a) { const d = v.x * ax + v.y * ay; if (d < a0) a0 = d; if (d > a1) a1 = d; }
+      for (const v of b) { const d = v.x * ax + v.y * ay; if (d < b0) b0 = d; if (d > b1) b1 = d; }
+      if (a1 < b0 || b1 < a0) return false;
+    }
+  }
+  return true;
+}
+
+/** Collider (its exact poly if it has one) vs an axis-aligned box. */
+export function colliderOverlapsBox(c: Collider, b: Box): boolean {
+  if (!(c.box.x0 < b.x1 && c.box.x1 > b.x0 && c.box.y0 < b.y1 && c.box.y1 > b.y0)) return false; // touching isn't overlapping
+  return c.poly ? polyOverlapsBox(c.poly, b) : true;
+}
+
+/** Collider (its exact poly if it has one) vs a convex polygon. */
+export function colliderOverlapsPoly(c: Collider, poly: Vec2[]): boolean {
+  return c.poly ? polyOverlapsPoly(c.poly, poly) : polyOverlapsBox(poly, c.box);
 }
 
 /** SAT test: convex polygon (world space) vs axis-aligned box. */

@@ -1033,6 +1033,10 @@ export class HeroController {
     this.SetState(ActorStates.no_input);
     cState.dead = true;
     this.resetMotion();
+    // resetMotion → CancelDash re-enables gravity; the game's body is kinematic from here on
+    this.AffectedByGravity(false);
+    this.body.vx = this.body.vy = 0;
+    this.body.kinematic = true;
     this.hardLandingTimer = 0;
     // renderer.enabled = false (Fight stops drawing the Knight while cState.dead) and
     // heroDeathPrefab.SetActive(true): the fight spawns Knight/Hero Death and, one frame later, runs gm.PlayerDead
@@ -1112,7 +1116,8 @@ export class HeroController {
     this.env.emit("healed");
     // Charm Effects/Fury: HERO HEALED FULL → Deactivate; HERO HEALED → Recheck (health == 1 keeps it)
     const pd = this.playerData;
-    if (this.furyActive && (pd.health >= pd.maxHealth || pd.health !== 1)) this.SetFury(false);
+    // (HERO HEALED FULL only comes from MaxHealth(), i.e. benches — never in a fight; with Joni's max HP is 1)
+    if (this.furyActive && pd.health !== 1) this.SetFury(false);
   }
 
   // ------------------------------------------------------- Fury of the Fallen (Charm Effects "Fury" FSM)

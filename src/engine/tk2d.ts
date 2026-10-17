@@ -80,33 +80,63 @@ function needsFx(fx: SpriteFx) {
   return (c && (c[0] < 1 || c[1] < 1 || c[2] < 1)) || (fx.flash && fx.flash.amount > 0);
 }
 
-let scratch: HTMLCanvasElement | null = null;
+/**
+ * Tinted / flashed copies of frames. A pure colour tint is baked once per (sheet, frame, colour) and cached; a
+ * flash (animated amount) uses a canvas from a small rotating pool. Never one shared scratch canvas: Chrome defers
+ * canvas-to-canvas draws, so redrawing a source before the frame is flushed can change sprites already "drawn".
+ */
+const tintCache = new WeakMap<HTMLImageElement, Map<string, HTMLCanvasElement>>();
+const flashPool: HTMLCanvasElement[] = [];
+let flashNext = 0;
+const FLASH_POOL = 64;
 
-function renderFx(sheet: HTMLImageElement, f: Frame, fx: SpriteFx): HTMLCanvasElement {
-  if (!scratch) scratch = document.createElement("canvas");
-  if (scratch.width < f.w) scratch.width = f.w;
-  if (scratch.height < f.h) scratch.height = f.h;
-  const s = scratch.getContext("2d")!;
+function bakeTint(dst: HTMLCanvasElement, sheet: HTMLImageElement, f: Frame, c: readonly (number | undefined)[]) {
+  const r = c[0] ?? 1, g = c[1] ?? 1, b = c[2] ?? 1;
+  const s = dst.getContext("2d")!;
   s.globalCompositeOperation = "source-over";
   s.globalAlpha = 1;
-  s.clearRect(0, 0, f.w, f.h);
+  s.clearRect(0, 0, dst.width, dst.height);
   s.drawImage(sheet, f.x, f.y, f.w, f.h, 0, 0, f.w, f.h);
-  const c = fx.color;
-  if (c && (c[0] < 1 || c[1] < 1 || c[2] < 1)) {
+  if (r < 1 || g < 1 || b < 1) {
     s.globalCompositeOperation = "multiply";
-    s.fillStyle = `rgb(${c[0] * 255},${c[1] * 255},${c[2] * 255})`;
+    s.fillStyle = `rgb(${r * 255},${g * 255},${b * 255})`;
     s.fillRect(0, 0, f.w, f.h);
     s.globalCompositeOperation = "destination-in";
     s.drawImage(sheet, f.x, f.y, f.w, f.h, 0, 0, f.w, f.h);
   }
-  if (fx.flash && fx.flash.amount > 0) {
-    const fl = fx.flash;
-    s.globalCompositeOperation = "source-atop";
-    s.globalAlpha = Math.min(1, fl.amount);
-    s.fillStyle = `rgb(${fl.r * 255},${fl.g * 255},${fl.b * 255})`;
-    s.fillRect(0, 0, f.w, f.h);
+}
+
+function renderFx(sheet: HTMLImageElement, f: Frame, fx: SpriteFx): HTMLCanvasElement {
+  const c = fx.color ?? [1, 1, 1, 1];
+  if (!(fx.flash && fx.flash.amount > 0)) {
+    let bySheet = tintCache.get(sheet);
+    if (!bySheet) tintCache.set(sheet, (bySheet = new Map()));
+    const key = `${f.x},${f.y},${f.w},${f.h}|${c[0]},${c[1]},${c[2]}`;
+    let cv = bySheet.get(key);
+    if (!cv) {
+      cv = document.createElement("canvas");
+      cv.width = f.w;
+      cv.height = f.h;
+      bakeTint(cv, sheet, f, c);
+      bySheet.set(key, cv);
+    }
+    return cv;
   }
-  return scratch;
+  let cv = flashPool[flashNext];
+  if (!cv) flashPool[flashNext] = cv = document.createElement("canvas");
+  flashNext = (flashNext + 1) % FLASH_POOL;
+  if (cv.width < f.w || cv.height < f.h) {
+    cv.width = Math.max(cv.width, f.w);
+    cv.height = Math.max(cv.height, f.h);
+  }
+  bakeTint(cv, sheet, f, c);
+  const s = cv.getContext("2d")!;
+  const fl = fx.flash;
+  s.globalCompositeOperation = "source-atop";
+  s.globalAlpha = Math.min(1, fl.amount);
+  s.fillStyle = `rgb(${fl.r * 255},${fl.g * 255},${fl.b * 255})`;
+  s.fillRect(0, 0, f.w, f.h);
+  return cv;
 }
 
 export class SpriteAnimator {
@@ -118,6 +148,8 @@ export class SpriteAnimator {
   /** Index into library.frames of the sprite currently shown. */
   spriteFrame = 0;
   onComplete: ((clip: Clip) => void) | null = null;
+  /** tk2dBaseSprite.spriteId setter side effects (UpdateCollider), called whenever the shown sprite changes. */
+  onSpriteChanged: ((frame: number) => void) | null = null;
 
   constructor(readonly lib: SpriteLibrary, defaultClip?: string) {
     if (defaultClip) this.play(defaultClip);
@@ -176,15 +208,21 @@ export class SpriteAnimator {
   private warp(clip: Clip, time: number) {
     this.clipTime = time;
     const n = Math.trunc(time) % clip.frames.length;
-    this.spriteFrame = clip.frames[n];
+    this.showSprite(clip.frames[n]);
     this.previousFrame = n;
   }
 
   private setFrame(n: number) {
     if (this.previousFrame !== n && this.currentClip) {
-      this.spriteFrame = this.currentClip.frames[n];
+      this.showSprite(this.currentClip.frames[n]);
       this.previousFrame = n;
     }
+  }
+
+  private showSprite(frame: number) {
+    const changed = frame !== this.spriteFrame;
+    this.spriteFrame = frame;
+    if (changed) this.onSpriteChanged?.(frame);
   }
 
   /** Called from LateUpdate with Time.deltaTime. */

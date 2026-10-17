@@ -1,9 +1,11 @@
 // PlayMaker / Hollow Knight FSM actions, ported from reference/decompiled/actions/*.cs.
 // Only what the implemented fights use; unknown actions log once and finish immediately.
-import type { ContactEvent, Vec2 } from "../engine/physics";
+import { type ContactEvent, FIXED_DT, type Vec2 } from "../engine/physics";
 import { Time } from "../engine/time";
+import type { AttackTypes, HitInstance } from "../enemy/healthManager";
 import type { GO } from "./gameObject";
-import { Action, registerAction } from "./runtime";
+import { Action, lastEventSender, registerAction } from "./runtime";
+import { AlertRange, LineOfSightDetector, StopReasons, type Walker } from "./walker";
 import type { EventTargetParam, ObjRef } from "./types";
 
 const D2R = Math.PI / 180;
@@ -144,7 +146,9 @@ setter("SetStringValue", "stringVariable", "stringValue");
 
 registerAction("SetGameObject", class extends EveryFrame {
   tick() {
-    this.set("variable", this.goParam("gameObject"));
+    // a prefab reference (no scene instance) is stored as-is: spawn actions read its name
+    const v = this.fsm.read(this.p("gameObject"), null);
+    this.set("variable", this.fsm.resolveGO(v) ?? (v && typeof v === "object" && "pathID" in (v as object) ? v : null));
   }
 });
 
@@ -320,14 +324,26 @@ registerAction("SetParent", class extends Action {
   onEnter() {
     const go = this.ownerTarget();
     const parent = this.goParam("parent");
-    if (go && !parent && go.parent) {
-      const x = go.x, y = go.y, sx = go.worldScaleX, sy = go.worldScaleY;
-      go.parent.children = go.parent.children.filter((c) => c !== go);
+    if (go && go.parent !== parent) {
+      // Transform.parent = x keeps the world position and scale
+      const x = go.x, y = go.y, sx = go.worldScaleX * (go.ry === 180 ? -1 : 1), sy = go.worldScaleY;
+      if (go.parent) go.parent.children = go.parent.children.filter((c) => c !== go);
       go.parent = null;
-      go.lx = x;
-      go.ly = y;
-      go.sx = sx;
-      go.sy = sy;
+      if (parent) {
+        parent.addChild(go);
+        go.sx = sx / parent.worldScaleX;
+        go.sy = sy / parent.worldScaleY;
+        go.lx = (x - parent.x) / parent.worldScaleX;
+        go.ly = (y - parent.y) / parent.worldScaleY;
+      } else {
+        go.lx = x;
+        go.ly = y;
+        go.sx = sx;
+        go.sy = sy;
+      }
+      if (this.get<boolean>("resetLocalPosition", false)) go.lx = go.ly = 0;
+      if (this.get<boolean>("resetLocalRotation", false)) go.rot = 0;
+      go.syncBodyShape();
     }
     this.finish();
   }
@@ -350,9 +366,9 @@ registerAction("ActivateGameObject", class extends Action {
     const go = this.target;
     if (!go) return;
     if (this.get<boolean>("recursive")) {
-      const rec = (g: GO) => { g.activeSelf = v; g.children.forEach(rec); };
+      const rec = (g: GO) => { g.setActive(v); g.children.forEach(rec); };
       rec(go);
-    } else go.activeSelf = v;
+    } else go.setActive(v);
   }
 });
 
@@ -406,10 +422,13 @@ registerAction("GetPosition", class extends EveryFrame {
   tick() {
     const go = this.ownerTarget();
     if (!go) return;
-    this.set("vector", { x: go.x, y: go.y, z: go.z });
-    this.set("x", go.x);
-    this.set("y", go.y);
-    this.set("z", go.z);
+    // Space.Self: localPosition (root objects and rigidbodies: the world position)
+    const local = this.raw<number>("space") === 1 && go.parent && !go.body;
+    const x = local ? go.lx : go.x, y = local ? go.ly : go.y, z = local ? go.lz : go.z;
+    this.set("vector", { x, y, z });
+    this.set("x", x);
+    this.set("y", y);
+    this.set("z", z);
   }
 });
 
@@ -417,10 +436,13 @@ registerAction("SetPosition", class extends EveryFrame {
   tick() {
     const go = this.ownerTarget();
     if (!go) return;
-    const v = this.isNone("vector") ? { x: go.x, y: go.y } : (this.get<Vec2>("vector") ?? { x: go.x, y: go.y });
+    const local = this.raw<number>("space") === 1 && !!go.parent && !go.body;
+    const cx = local ? go.lx : go.x, cy = local ? go.ly : go.y;
+    const v = this.isNone("vector") ? { x: cx, y: cy } : (this.get<Vec2>("vector") ?? { x: cx, y: cy });
     const x = this.isNone("x") ? v.x : this.get<number>("x");
     const y = this.isNone("y") ? v.y : this.get<number>("y");
-    go.setPosition(x, y);
+    if (local) go.setPosition(go.parent!.x + x * go.parent!.worldScaleX, go.parent!.y + y * go.parent!.worldScaleY);
+    else go.setPosition(x, y);
   }
 });
 
@@ -764,7 +786,8 @@ registerAction("AudioPlay", class extends Action {
     const go = this.ownerTarget();
     const one = this.raw<ObjRef | null>("oneShotClip");
     if (go) {
-      if (one?.name) host(this).playClip(one.name, this.get<number>("volume", 1), 1, { x: go.x, y: go.y });
+      // PlayOneShot(clip, volumeScale) on the object's own AudioSource: source volume × scale, follows the object
+      if (one?.name) host(this).playOneShot(go, one.name, this.get<number>("volume", 1) * go.audioVolume);
       else host(this).playSource(go);
     }
     this.finish();
@@ -818,7 +841,7 @@ registerAction("AudioPlayerOneShotSingle", class extends Action {
     const at = this.goParam("spawnPoint");
     if (!at || !clip?.name) return;
     const vol = Math.min(1, Math.max(0, this.get<number>("volume", 1)));
-    host(this).playClip(clip.name, vol, rand(this.get("pitchMin", 1), this.get("pitchMax", 1)), { x: at.x, y: at.y });
+    host(this).playClip(clip.name, vol, rand(this.get("pitchMin", 1), this.get("pitchMax", 1)), { x: at.x, y: at.y, z: at.z }, this.raw<ObjRef | null>("audioPlayer")?.name);
   }
 });
 
@@ -840,12 +863,16 @@ registerAction("TransitionToAudioSnapshot", class extends Action {
 
 // ------------------------------------------------------------- spawning / effects
 
-function spawnPos(a: Action): { pos: Vec2; rot: number; z: number } {
+function spawnPos(a: Action, defEuler: number[] = [0, 0, 0]): { pos: Vec2; rot: number; z: number; euler: number[] } {
   const sp = a.goParam("spawnPoint");
   const p = a.isNone("position") ? null : a.get<{ x: number; y: number; z?: number }>("position");
   const r = a.isNone("rotation") ? null : a.get<{ x: number; y: number; z: number }>("rotation");
-  if (sp) return { pos: { x: sp.x + (p?.x ?? 0), y: sp.y + (p?.y ?? 0) }, rot: r ? r.z : sp.rot, z: sp.z + (p?.z ?? 0) };
-  return { pos: { x: p?.x ?? 0, y: p?.y ?? 0 }, rot: r?.z ?? 0, z: p?.z ?? 0 };
+  // the spawned object's full rotation (Quaternion.Euler: a particle prefab's own tilt is replaced by it)
+  if (sp) {
+    const euler = r ? [r.x ?? 0, r.y ?? 0, r.z ?? 0] : [0, sp.ry, sp.worldRot];
+    return { pos: { x: sp.x + (p?.x ?? 0), y: sp.y + (p?.y ?? 0) }, rot: r ? r.z : sp.rot, z: sp.z + (p?.z ?? 0), euler };
+  }
+  return { pos: { x: p?.x ?? 0, y: p?.y ?? 0 }, rot: r?.z ?? 0, z: p?.z ?? 0, euler: r ? [r.x ?? 0, r.y ?? 0, r.z ?? 0] : defEuler };
 }
 
 const spawnAction = (name: string) =>
@@ -853,8 +880,9 @@ const spawnAction = (name: string) =>
     onEnter() {
       const prefab = this.raw<ObjRef | null>("gameObject");
       if (prefab?.name) {
-        const { pos, rot, z } = spawnPos(this);
-        const go = host(this).spawn(prefab.name, pos, rot, z);
+        // SpawnObjectFromGlobalPool's default rotation is Euler(Vector3.up), CreateObject's Euler(zero)
+        const { pos, rot, z, euler } = spawnPos(this, name === "SpawnObjectFromGlobalPool" ? [0, 1, 0] : [0, 0, 0]);
+        const go = host(this).spawn(prefab.name, pos, rot, z, euler);
         this.set("storeObject", go);
       }
       this.finish();
@@ -863,12 +891,24 @@ const spawnAction = (name: string) =>
 spawnAction("CreateObject");
 spawnAction("SpawnObjectFromGlobalPool");
 
+/**
+ * Spawn Random.Range(min, max + 1) prefab objects, each moved by its own origin variation and flung at a random
+ * speed/angle (SpawnRandomObjects, SpawnRandomObjectsV2, FlingObjectsFromGlobalPool): one host call per object.
+ */
+function spawnFlung(a: Action, prefab: string, ovx: number, ovy: number) {
+  const { pos } = spawnPos(a);
+  const n = randInt(a.get<number>("spawnMin"), a.get<number>("spawnMax") + 1);
+  for (let i = 0; i < n; i++) {
+    const p = { x: pos.x + (ovx ? rand(-ovx, ovx) : 0), y: pos.y + (ovy ? rand(-ovy, ovy) : 0) };
+    host(a).spawnParticles(prefab, p, 1, a.get("speedMin"), a.get("speedMax"), a.get("angleMin"), a.get("angleMax"), 0);
+  }
+}
+
 registerAction("SpawnRandomObjects", class extends Action {
   onEnter() {
     const prefab = this.raw<ObjRef | null>("gameObject");
-    const { pos } = spawnPos(this);
-    const n = Math.round(rand(this.get("spawnMin"), this.get("spawnMax")));
-    host(this).spawnParticles(prefab?.name ?? "", pos, n, this.get("speedMin"), this.get("speedMax"), this.get("angleMin"), this.get("angleMax"), this.get("originVariation", 0));
+    const ov = this.isNone("originVariation") ? 0 : this.get<number>("originVariation", 0) ?? 0;
+    if (prefab?.name) spawnFlung(this, prefab.name, ov, ov);
     this.finish();
   }
 });
@@ -876,18 +916,24 @@ registerAction("SpawnRandomObjects", class extends Action {
 registerAction("FlingObjectsFromGlobalPool", class extends Action {
   onEnter() {
     const prefab = this.raw<ObjRef | null>("gameObject");
-    const { pos } = spawnPos(this);
-    const n = Math.round(rand(this.get("spawnMin"), this.get("spawnMax")));
-    host(this).spawnParticles(prefab?.name ?? "Geo", pos, n, this.get("speedMin"), this.get("speedMax"), this.get("angleMin"), this.get("angleMax"), this.get("originVariationX", 0));
+    const ovx = this.isNone("originVariationX") ? 0 : this.get<number>("originVariationX", 0) ?? 0;
+    const ovy = this.isNone("originVariationY") ? 0 : this.get<number>("originVariationY", 0) ?? 0;
+    if (prefab?.name) spawnFlung(this, prefab.name, ovx, ovy);
     this.finish();
   }
 });
 
+/** GlobalPrefabDefaults.SpawnBlood(position, min, max, speeds, angles): the counts travel in the kind string. */
+function spawnBlood(a: Action) {
+  const { pos } = spawnPos(a);
+  const kind = "Blood:" + a.get<number>("spawnMin") + ":" + a.get<number>("spawnMax");
+  host(a).spawnParticles(kind, pos, 0, a.get("speedMin"), a.get("speedMax"),
+    a.isNone("angleMin") ? 0 : a.get("angleMin"), a.isNone("angleMax") ? 360 : a.get("angleMax"));
+}
+
 registerAction("SpawnBlood", class extends Action {
   onEnter() {
-    const { pos } = spawnPos(this);
-    const n = Math.round(rand(this.get("spawnMin"), this.get("spawnMax")));
-    host(this).spawnParticles("Blood", pos, n, this.get("speedMin"), this.get("speedMax"), this.get("angleMin"), this.get("angleMax"));
+    spawnBlood(this);
     this.finish();
   }
 });
@@ -901,14 +947,14 @@ registerAction("SpawnBloodTime", class extends Action {
     this.t += Time.deltaTime;
     if (this.t >= this.get<number>("delay", 0.1)) {
       this.t = 0;
-      const { pos } = spawnPos(this);
-      const n = Math.round(rand(this.get("spawnMin"), this.get("spawnMax")));
-      host(this).spawnParticles("Blood", pos, n, this.get("speedMin"), this.get("speedMax"), this.get("angleMin"), this.get("angleMax"));
+      spawnBlood(this);
     }
   }
 });
 
-// Particle-system controls: visual only (handled by the effects layer when a GO has particles)
+// Particle-system controls: the object's ParticleSystem (render/particles.ts PSInstance): PlayParticleEmitter
+// (Play() when stopped and emit <= 0, else Emit(n)), SetParticleEmission (enableEmission), SetParticleEmissionRate
+// (emissionRate), SetParticleEmissionSpeed (startSpeed). Visual only.
 for (const n of ["PlayParticleEmitter", "SetParticleEmission", "SetParticleEmissionRate", "SetParticleEmissionSpeed"]) {
   registerAction(n, class extends EveryFrame {
     tick() {
@@ -921,3 +967,989 @@ for (const n of ["PlayParticleEmitter", "SetParticleEmission", "SetParticleEmiss
     }
   });
 }
+
+// =============================================================== False Knight batch
+// (reference/decompiled/actions/*.cs; OnEnter/OnUpdate/OnFixedUpdate split and Finish timing as in the C#)
+
+/** FsmArray / FsmXxx[] param → plain values. */
+function readArray(a: Action, name: string): unknown[] {
+  const raw = a.params[name] as unknown;
+  if (Array.isArray(raw)) return raw.map((p) => a.fsm.read(p as never, (p as { value?: unknown })?.value ?? p));
+  const v = a.fsm.read(raw as never, null) as unknown;
+  if (Array.isArray(v)) return v;
+  if (v && typeof v === "object" && Array.isArray((v as { value?: unknown }).value)) return (v as { value: unknown[] }).value;
+  return [];
+}
+
+/** ActionHelpers.GetRandomWeightedIndex over FsmFloat[] weights. */
+function weightedIndexOf(a: Action, name: string) {
+  return weightedIndex(((a.params[name] as unknown[]) ?? []).map((w) => a.fsm.read(w as never, 1) as number));
+}
+
+/** Random.Range(int, int): max exclusive. */
+const randInt = (min: number, max: number) => (max <= min ? min : min + Math.floor(Math.random() * (max - min)));
+
+registerAction("ActivateAllChildren", class extends Action {
+  onEnter() {
+    const go = this.goParam("gameObject");
+    const v = this.raw<boolean>("activate") !== false;
+    if (go) for (const c of [...go.children]) c.setActive(v);
+    this.finish();
+  }
+});
+
+registerAction("AddTorque2d", class extends Action {
+  onEnter() {
+    this.torque();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  onFixedUpdate() {
+    this.torque();
+  }
+  private torque() {
+    const go = this.ownerTarget();
+    // a free body's inertia comes from its collider shapes (about its centre of mass, mass 1)
+    const inertia = go?.body?.rigid?.I || go?.inertia;
+    if (!go?.body || !inertia) return;
+    // Rigidbody2D.AddTorque: Force integrates over the next step, Impulse changes angular velocity at once
+    const impulse = this.raw<number>("forceMode") === 1;
+    const dw = (this.get<number>("torque") / inertia) * (impulse ? 1 : FIXED_DT);
+    go.angularVelocity += dw / D2R;
+  }
+});
+
+registerAction("AudioPlaySimple", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    if (go) {
+      const clip = this.raw<ObjRef | null>("oneShotClip");
+      if (!clip?.name) {
+        if (!go.audioHandle) host(this).playSource(go);
+        if (!this.isNone("volume")) go.audioVolume = this.get<number>("volume");
+      } else {
+        // AudioSource.PlayOneShot(clip, volumeScale) on the object's own source (volume 1)
+        const vol = this.isNone("volume") ? 1 : this.get<number>("volume");
+        host(this).playOneShot(go, clip.name, vol * go.audioVolume);
+      }
+    }
+    this.finish();
+  }
+});
+
+registerAction("AudioPlayerOneShot", class extends Action {
+  private timer = 0;
+  onEnter() {
+    this.timer = 0;
+    if (this.get<number>("delay", 0) === 0) {
+      this.play();
+      this.finish();
+    }
+  }
+  onUpdate() {
+    const delay = this.get<number>("delay", 0);
+    if (delay > 0) {
+      if (this.timer < delay) {
+        this.timer += Time.deltaTime;
+        return;
+      }
+      this.play();
+      this.finish();
+    }
+  }
+  private play() {
+    const clips = (this.params.audioClips as (ObjRef | null)[]) ?? [];
+    if (!clips.length) return;
+    const at = this.goParam("spawnPoint");
+    if (!at) return;
+    const i = weightedIndexOf(this, "weights");
+    const clip = i >= 0 ? clips[i] : null;
+    if (!clip?.name) return;
+    const pitch = rand(this.get("pitchMin", 1), this.get("pitchMax", 1));
+    const vol = Math.min(1, Math.max(0, this.get<number>("volume", 1)));
+    host(this).playClip(clip.name, vol, pitch, { x: at.x, y: at.y, z: at.z }, this.raw<ObjRef | null>("audioPlayer")?.name);
+  }
+});
+
+registerAction("AudioPlayRandom", class extends Action {
+  onEnter() {
+    const go = this.goParam("gameObject") ?? this.ownerTarget();
+    const clips = (this.params.audioClips as (ObjRef | null)[]) ?? [];
+    const i = weightedIndexOf(this, "weights");
+    const clip = i >= 0 ? clips[i] : null;
+    if (go && clip?.name) host(this).playOneShot(go, clip.name, go.audioVolume, rand(this.get("pitchMin", 1), this.get("pitchMax", 1)));
+    this.finish();
+  }
+});
+
+registerAction("BoolTestMulti", class extends EveryFrame {
+  tick() {
+    const vars = (this.params.boolVariables as never[]) ?? [];
+    const states = (this.params.boolStates as never[]) ?? [];
+    if (!vars.length || !states.length || vars.length !== states.length) return;
+    let ok = true;
+    for (let i = 0; i < vars.length; i++) {
+      if (!!this.fsm.read(vars[i], false) !== !!this.fsm.read(states[i], false)) {
+        ok = false;
+        break;
+      }
+    }
+    this.set("storeResult", ok);
+    this.event(ok ? this.ev("trueEvent") : this.ev("falseEvent"));
+  }
+});
+
+registerAction("BoolAllTrue", class extends EveryFrame {
+  tick() {
+    const vars = (this.params.boolVariables as never[]) ?? [];
+    let ok = vars.length > 0;
+    for (const v of vars) if (!this.fsm.read(v, false)) ok = false;
+    this.set("storeResult", ok);
+    if (ok) this.event(this.ev("sendEvent"));
+  }
+});
+
+registerAction("BoolFlip", class extends Action {
+  onEnter() {
+    this.set("boolVariable", !this.get<boolean>("boolVariable"));
+    this.finish();
+  }
+});
+
+// GameManager / journal / achievements: nothing to do in a practice arena
+for (const n of ["CallMethodProper", "CallStaticMethod", "ShowGodfinderIcon"]) {
+  registerAction(n, class extends Action {
+    onEnter() {
+      this.finish();
+    }
+  });
+}
+
+registerAction("CheckSendEventLimit", class extends Action {
+  onEnter() {
+    const go = this.goParam("gameObject");
+    if (go) {
+      // LimitSendEvents on the owner (the Knight's slashes have one; FsmWorld applies it); none here: always true
+      this.fsm.eventTo(this.params.target as EventTargetParam, this.ev("trueEvent") ?? "");
+    }
+    this.finish();
+  }
+});
+
+registerAction("CheckTargetDirection", class extends Action {
+  private self: GO | null = null;
+  onEnter() {
+    this.self = this.ownerTarget();
+    this.check();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  onUpdate() {
+    this.check();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  private check() {
+    const t = this.goParam("target");
+    if (!this.self || !t) return;
+    const x = this.self.x, y = this.self.y, tx = t.x, ty = t.y;
+    if (x < tx) { this.event(this.ev("rightEvent")); this.set("rightBool", true); } else this.set("rightBool", false);
+    if (x > tx) { this.event(this.ev("leftEvent")); this.set("leftBool", true); } else this.set("leftBool", false);
+    if (y < ty) { this.event(this.ev("aboveEvent")); this.set("aboveBool", true); } else this.set("aboveBool", false);
+    if (y > ty) { this.event(this.ev("belowEvent")); this.set("belowBool", true); } else this.set("belowBool", false);
+  }
+});
+
+registerAction("Collision2dEvent", class extends Action {
+  private h = (c: ContactEvent) => this.contact(c);
+  private set_: Set<(c: ContactEvent) => void> | null = null;
+  onEnter() {
+    const t = this.raw<number>("collision");
+    const go = this.owner;
+    this.set_ = t === 0 ? go.onCollisionEnter : t === 1 ? go.onCollisionStay : t === 2 ? go.onCollisionExit : null;
+    this.set_?.add(this.h);
+  }
+  onExit() {
+    this.set_?.delete(this.h);
+  }
+  private contact(c: ContactEvent) {
+    const other = this.fsm.graph.colliderGO(c.collider);
+    const tag = this.isNone("collideTag") ? "" : this.get<string>("collideTag", "");
+    if (tag && tag !== "Untagged" && other?.tag !== tag) return;
+    this.set("storeCollider", other);
+    this.set("storeForce", 0);
+    this.event(this.ev("sendEvent"));
+  }
+});
+
+registerAction("CompareNames", class extends Action {
+  onEnter() {
+    const name = this.isNone("name") ? "" : this.get<string>("name", "");
+    const target = this.params.target as EventTargetParam;
+    if (name) {
+      for (const s of readArray(this, "strings") as string[]) {
+        if (name.includes(s)) {
+          this.fsm.eventTo(target, this.ev("trueEvent") ?? "");
+          this.finish();
+          return;
+        }
+      }
+      this.fsm.eventTo(target, this.ev("falseEvent") ?? "");
+    }
+    this.finish();
+  }
+});
+
+registerAction("FlingObjects", class extends Action {
+  onEnter() {
+    const container = this.goParam("containerObject");
+    if (container) {
+      const adjust = this.isNone("adjustPosition") ? null : this.get<{ x: number; y: number }>("adjustPosition");
+      const randomise = !!this.get<boolean>("randomisePosition", false);
+      for (const c of [...container.children]) {
+        const speed = rand(this.get("speedMin"), this.get("speedMax"));
+        const ang = rand(this.get("angleMin"), this.get("angleMax")) * D2R;
+        if (!c.body) continue; // (the pooled rubble rocks are Rigidbody2D debris objects)
+        c.setVelocity(speed * Math.cos(ang), speed * Math.sin(ang));
+        if (adjust) {
+          if (randomise) c.setPosition(c.x + rand(-adjust.x, adjust.x), c.y + rand(-adjust.y, adjust.y));
+          else c.setPosition(c.x + adjust.x, c.y + adjust.y);
+        }
+      }
+    }
+    this.finish();
+  }
+});
+
+registerAction("FloatMultiplyV2", class extends Action {
+  onEnter() {
+    this.set("floatVariable", this.get<number>("floatVariable") * this.get<number>("multiplyBy"));
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  onUpdate() {
+    if (!this.raw<boolean>("fixedUpdate")) this.set("floatVariable", this.get<number>("floatVariable") * this.get<number>("multiplyBy"));
+  }
+  onFixedUpdate() {
+    if (this.raw<boolean>("fixedUpdate")) this.set("floatVariable", this.get<number>("floatVariable") * this.get<number>("multiplyBy"));
+  }
+});
+
+const arith = (op: number, a: number, b: number) =>
+  op === 0 ? a + b : op === 1 ? a - b : op === 2 ? a * b : op === 3 ? a / b : op === 4 ? Math.min(a, b) : Math.max(a, b);
+
+registerAction("FloatOperator", class extends EveryFrame {
+  tick() {
+    this.set("storeResult", arith(this.raw<number>("operation"), this.get<number>("float1"), this.get<number>("float2")));
+  }
+});
+
+registerAction("IntOperator", class extends EveryFrame {
+  tick() {
+    const op = this.raw<number>("operation");
+    const v = arith(op, this.get<number>("integer1"), this.get<number>("integer2"));
+    this.set("storeResult", op === 3 ? Math.trunc(v) : v);
+  }
+});
+
+registerAction("IntSwitch", class extends EveryFrame {
+  tick() {
+    if (this.isNone("intVariable")) return;
+    const v = this.get<number>("intVariable");
+    const cmp = (this.params.compareTo as never[]) ?? [];
+    const evs = (this.params.sendEvent as (string | null)[]) ?? [];
+    for (let i = 0; i < cmp.length; i++) {
+      if (v === this.fsm.read(cmp[i], 0)) {
+        this.event(evs[i]);
+        break;
+      }
+    }
+  }
+});
+
+registerAction("GameObjectIsNull", class extends EveryFrame {
+  tick() {
+    const go = this.goParam("gameObject");
+    const isNull = !go || go.destroyed;
+    this.set("storeResult", isNull);
+    this.event(isNull ? this.ev("isNull") : this.ev("isNotNull"));
+  }
+});
+
+registerAction("GetEventSender", class extends Action {
+  onEnter() {
+    this.set("sentByGameObject", lastEventSender()?.go ?? null);
+    this.finish();
+  }
+});
+
+/** ActionHelpers.GetGameObjectFsm: the named FSM (or the first one). */
+const fsmOn = (go: GO, name: string) => (name ? go.fsms.find((f) => f.name === name) : go.fsms[0]) ?? null;
+
+const getFsmVar = (name: string) =>
+  registerAction(name, class extends EveryFrame {
+    tick() {
+      if (this.isNone("storeValue")) return;
+      const go = this.ownerTarget();
+      if (!go) return;
+      const v = fsmOn(go, this.get<string>("fsmName", ""))?.vars.get(this.get<string>("variableName"));
+      if (v) this.set("storeValue", v.value);
+    }
+  });
+getFsmVar("GetFsmFloat");
+getFsmVar("GetFsmInt");
+getFsmVar("GetFsmBool");
+
+registerAction("GetHP", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget("target");
+    if (go?.health && !this.isNone("storeValue")) this.set("storeValue", go.health.hp);
+    this.finish();
+  }
+});
+
+registerAction("SetHP", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget("target");
+    if (go?.health && !this.isNone("hp")) go.health.hp = this.get<number>("hp");
+    this.finish();
+  }
+});
+
+registerAction("GetLayer", class extends EveryFrame {
+  tick() {
+    const go = this.goParam("gameObject");
+    if (go) this.set("storeResult", go.layer);
+  }
+});
+
+registerAction("GetName", class extends EveryFrame {
+  tick() {
+    const go = this.goParam("gameObject");
+    this.set("storeName", go ? go.name : "");
+  }
+});
+
+registerAction("LerpTk2dSpriteColor", class extends Action {
+  private go: GO | null = null;
+  private from: [number, number, number, number] = [1, 1, 1, 1];
+  onEnter() {
+    this.go = this.ownerTarget("Target");
+    if (!this.go?.anim) {
+      this.finish();
+      return;
+    }
+    this.from = [...this.go.color];
+    this.lerp();
+  }
+  onUpdate() {
+    this.lerp();
+  }
+  private lerp() {
+    const k = this.state.stateTime / this.get<number>("LerpTime");
+    const c = this.get<{ r: number; g: number; b: number; a: number }>("TargetColor");
+    const t = Math.min(1, Math.max(0, k));
+    const to = [c.r, c.g, c.b, c.a];
+    this.go!.color = this.from.map((f, i) => f + (to[i] - f) * t) as [number, number, number, number];
+    if (k >= 1) this.finish();
+  }
+});
+
+registerAction("PlayerDataBoolTest", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    const pd = host(this).playerData;
+    // needs the GameManager component: without it the action never finishes, as in the game
+    if (!go || go.name !== "GameManager" || !pd) return;
+    this.event(pd.getBool(this.get<string>("boolName")) ? this.ev("isTrue") : this.ev("isFalse"));
+    this.finish();
+  }
+});
+
+registerAction("SetPlayerDataBool", class extends Action {
+  onEnter() {
+    host(this).playerData?.setBool(this.get<string>("boolName"), !!this.get<boolean>("value"));
+    this.finish();
+  }
+});
+
+registerAction("SetPlayerDataInt", class extends Action {
+  onEnter() {
+    host(this).playerData?.setInt(this.get<string>("intName"), this.get<number>("value"));
+    this.finish();
+  }
+});
+
+registerAction("RandomInt", class extends Action {
+  onEnter() {
+    const min = this.get<number>("min"), max = this.get<number>("max");
+    this.set("storeResult", this.raw<boolean>("inclusiveMax") ? randInt(min, max + 1) : randInt(min, max));
+    this.finish();
+  }
+});
+
+registerAction("RandomlyFlipFloat", class extends Action {
+  onEnter() {
+    if (Math.random() >= 0.5) this.set("storeResult", this.get<number>("storeResult") * -1);
+    this.finish();
+  }
+});
+
+registerAction("RayCast2d", class extends Action {
+  private from: GO | null = null;
+  private repeat = 0;
+  onEnter() {
+    this.from = this.ownerTarget("fromGameObject");
+    this.cast();
+    if (this.get<number>("repeatInterval", 1) === 0) this.finish();
+  }
+  onUpdate() {
+    this.repeat--;
+    if (this.repeat === 0) this.cast();
+  }
+  private cast() {
+    this.repeat = this.get<number>("repeatInterval", 1);
+    const dist = this.get<number>("distance", 100);
+    if (Math.abs(dist) < 1.401298e-45) return;
+    // fromPosition is an offset added to the object's position (not transformed); Space.Self turns the direction
+    const fp = this.isNone("fromPosition") ? { x: 0, y: 0 } : this.get<Vec2>("fromPosition") ?? { x: 0, y: 0 };
+    const o = { x: fp.x + (this.from?.x ?? 0), y: fp.y + (this.from?.y ?? 0) };
+    let d = this.isNone("direction") ? { x: 0, y: 0 } : this.get<Vec2>("direction") ?? { x: 0, y: 0 };
+    if (this.from && this.raw<number>("space") === 1) {
+      // Transform.TransformDirection: rotation only (scale ignored)
+      const a = this.from.rot * D2R, my = this.from.ry === 180 ? -1 : 1;
+      const dx = d.x * my;
+      d = { x: dx * Math.cos(a) - d.y * Math.sin(a), y: dx * Math.sin(a) + d.y * Math.cos(a) };
+    }
+    let mask = 0;
+    for (const l of (this.params.layerMask as never[]) ?? []) mask |= 1 << (this.fsm.read(l, 0) as number);
+    if (this.get<boolean>("invertMask", false)) mask = ~mask;
+    const hit = this.fsm.graph.world.raycast(o, d, dist > 0 ? dist : Infinity, mask);
+    this.set("storeDidHit", !!hit);
+    if (hit) {
+      this.set("storeHitObject", this.fsm.graph.colliderGO(hit.collider));
+      this.set("storeHitPoint", { ...hit.point });
+      this.set("storeHitNormal", { ...hit.normal });
+      this.set("storeHitDistance", hit.distance);
+      this.set("storeHitFraction", dist > 0 ? hit.distance / dist : 0);
+      this.event(this.ev("hitEvent"));
+    }
+  }
+});
+
+registerAction("RecycleSelf", class extends Action {
+  onEnter() {
+    this.owner.recycle();
+    this.finish();
+  }
+});
+
+registerAction("Rotate", class extends Action {
+  onEnter() {
+    if (!this.raw<boolean>("everyFrame") && !this.raw<boolean>("lateUpdate") && !this.raw<boolean>("fixedUpdate")) {
+      this.rotate();
+      this.finish();
+    }
+  }
+  onUpdate() {
+    if (!this.raw<boolean>("lateUpdate") && !this.raw<boolean>("fixedUpdate")) this.rotate();
+  }
+  onLateUpdate() {
+    if (this.raw<boolean>("lateUpdate")) this.rotate();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  onFixedUpdate() {
+    if (this.raw<boolean>("fixedUpdate")) this.rotate();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  private rotate() {
+    const go = this.ownerTarget();
+    if (!go) return;
+    const v = this.isNone("vector") ? null : this.get<{ z: number }>("vector");
+    let z = v ? v.z : 0;
+    if (!this.isNone("zAngle")) z = this.get<number>("zAngle");
+    go.rot += this.raw<boolean>("perSecond") ? z * Time.deltaTime : z;
+  }
+});
+
+registerAction("SendHealthManagerDeathEvent", class extends Action {
+  onEnter() {
+    this.ownerTarget("target")?.health?.SendDeathEvent();
+    this.finish();
+  }
+});
+
+/** SpriteFlash methods reachable by SendMessage (they also flash active child SpriteFlashes: SendToChildren). */
+const FLASH_MESSAGES = new Set(["flashInfected", "flashArmoured", "flashDung", "flashDungQuick", "flashSporeQuick", "flashWhiteQuick", "flashInfectedLong", "flashSoulGet", "flashShadeGet", "flashWhiteLong", "flashFocusHeal", "flashFocusGet", "flashHealBlue"]);
+
+registerAction("SendMessage", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    const call = this.params.functionCall as { FunctionName: string; parameterType: string; parameter?: { value?: unknown } } | undefined;
+    if (go && call) {
+      const arg = call.parameterType === "None" ? undefined : this.fsm.read(call.parameter as never, call.parameter?.value);
+      const fn = call.FunctionName;
+      const handler = go.messages.get(fn);
+      if (handler) handler(arg);
+      else if (FLASH_MESSAGES.has(fn)) go.flash.play(fn);
+      // BroadcastMessage also reaches children
+      if (this.raw<number>("delivery") === 2) {
+        const rec = (g: GO) => {
+          for (const c of g.children) {
+            if (!c.activeInHierarchy) continue;
+            c.messages.get(fn)?.(arg);
+            rec(c);
+          }
+        };
+        rec(go);
+      }
+    }
+    this.finish();
+  }
+});
+
+registerAction("SendRandomEvent", class extends Action {
+  private delayed: { sent: boolean } | null = null;
+  onEnter() {
+    const events = (this.params.events as (string | null)[]) ?? [];
+    this.delayed = null;
+    if (events.length) {
+      const i = weightedIndexOf(this, "weights");
+      if (i !== -1) {
+        const delay = this.get<number>("delay", 0);
+        if (delay < 0.001) {
+          this.event(events[i]);
+          this.finish();
+        } else this.delayed = this.fsm.delayedEvent(null, events[i] ?? "", delay);
+        return;
+      }
+    }
+    this.finish();
+  }
+  onUpdate() {
+    if (this.delayed?.sent) this.finish();
+  }
+});
+
+registerAction("SetDamageHeroAmount", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget("target");
+    if (go?.damageHero && !this.isNone("damageDealt")) go.damageHero.amount = this.get<number>("damageDealt");
+    this.finish();
+  }
+});
+
+registerAction("SetGravity2dScale", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    if (go?.body) go.body.gravityScale = this.get<number>("gravityScale", 1);
+    this.finish();
+  }
+});
+
+registerAction("SetIsKinematic2d", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    if (go?.body) go.body.kinematic = !!this.get<boolean>("isKinematic");
+    this.finish();
+  }
+});
+
+registerAction("SetRandomRotation", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    if (go && this.get<boolean>("z", true)) go.rot = randInt(0, 360);
+    this.finish();
+  }
+});
+
+registerAction("SetRotation", class extends Action {
+  onEnter() {
+    if (!this.raw<boolean>("everyFrame") && !this.raw<boolean>("lateUpdate")) {
+      this.apply();
+      this.finish();
+    }
+  }
+  onUpdate() {
+    if (!this.raw<boolean>("lateUpdate")) this.apply();
+  }
+  onLateUpdate() {
+    if (this.raw<boolean>("lateUpdate")) this.apply();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  private apply() {
+    const go = this.ownerTarget();
+    if (!go) return;
+    const v = this.isNone("vector") ? null : this.get<{ x: number; y: number; z: number }>("vector");
+    let y = v ? v.y : go.ry, z = v ? v.z : go.rot;
+    if (!this.isNone("yAngle")) y = this.get<number>("yAngle");
+    if (!this.isNone("zAngle")) z = this.get<number>("zAngle");
+    // world space (space 0): the parent's rotation is removed (Staff Head on its tumbling Staff)
+    go.ry = ((Math.round(y) % 360) + 360) % 360;
+    go.rot = this.raw<number>("space") === 0 && go.parent && !go.body ? z - go.parent.worldRot : z;
+  }
+});
+
+registerAction("SetSpriteRenderer", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    if (go) go.meshVisible = !!this.get<boolean>("active");
+    this.finish();
+  }
+});
+
+const vecSetter = (name: string, varName: string, valueName: string, axes: string[]) =>
+  registerAction(name, class extends EveryFrame {
+    tick() {
+      const cur = (this.get<Record<string, number>>(varName) ?? {}) as Record<string, number>;
+      let v: Record<string, number> = { ...cur };
+      if (valueName && !this.isNone(valueName)) v = { ...this.get<Record<string, number>>(valueName) };
+      for (const a of axes) if (!this.isNone(a)) v[a] = this.get<number>(a);
+      this.set(varName, v);
+    }
+  });
+vecSetter("SetVector2XY", "vector2Variable", "vector2Value", ["x", "y"]);
+vecSetter("SetVector3XYZ", "vector3Variable", "vector3Value", ["x", "y", "z"]);
+vecSetter("SetVector3Value", "vector3Variable", "vector3Value", []);
+
+registerAction("SpawnFromPool", class extends Action {
+  onEnter() {
+    const pool = this.goParam("pool");
+    if (pool) {
+      const n = randInt(this.get<number>("spawnMin"), this.get<number>("spawnMax") + 1);
+      const adjust = this.isNone("adjustPosition") ? null : this.get<{ x: number; y: number }>("adjustPosition");
+      for (let i = 0; i < n; i++) {
+        if (!pool.children.length) break;
+        const c = pool.children[randInt(0, pool.children.length)];
+        c.setActive(true);
+        const speed = rand(this.get("speedMin"), this.get("speedMax"));
+        const ang = rand(this.get("angleMin"), this.get("angleMax")) * D2R;
+        c.setVelocity(speed * Math.cos(ang), speed * Math.sin(ang));
+        const x = c.x + (adjust?.x ?? 0), y = c.y + (adjust?.y ?? 0);
+        pool.children = pool.children.filter((k) => k !== c);
+        c.parent = null;
+        c.setPosition(x, y);
+      }
+    }
+    this.finish();
+  }
+});
+
+registerAction("SpawnObjectFromGlobalPoolOverTimeV2", class extends Action {
+  private timer = 0;
+  onEnter() {
+    this.timer = 0;
+  }
+  onUpdate() {
+    this.timer += Time.deltaTime;
+    if (!(this.timer >= this.get<number>("frequency"))) return;
+    this.timer = 0;
+    const prefab = this.get<{ name?: string } | null>("gameObject", null);
+    const name = prefab?.name ?? null;
+    if (!name) return;
+    const sp = this.goParam("spawnPoint");
+    const p = this.isNone("position") ? null : this.get<{ x: number; y: number; z?: number }>("position");
+    const r = this.isNone("rotation") ? null : this.get<{ z: number }>("rotation");
+    const pos = sp ? { x: sp.x + (p?.x ?? 0), y: sp.y + (p?.y ?? 0) } : { x: p?.x ?? 0, y: p?.y ?? 0 };
+    const rot = sp ? (r ? r.z : sp.rot) : r?.z ?? 0;
+    const z = sp ? sp.z + (p?.z ?? 0) : p?.z ?? 0;
+    const go = host(this).spawn(name, pos, rot, z);
+    const s = rand(this.get("scaleMin", 1), this.get("scaleMax", 1));
+    if (go && s !== 1) {
+      go.sx = go.sy = s;
+      go.syncBodyShape();
+    }
+  }
+});
+
+registerAction("SpawnRandomObjectsV2", class extends Action {
+  onEnter() {
+    const prefab = this.raw<ObjRef | null>("gameObject");
+    const ovx = this.isNone("originVariationX") ? 0 : this.get<number>("originVariationX", 0) ?? 0;
+    const ovy = this.isNone("originVariationY") ? 0 : this.get<number>("originVariationY", 0) ?? 0;
+    if (prefab?.name) spawnFlung(this, prefab.name, ovx, ovy);
+    this.finish();
+  }
+});
+
+registerAction("StopParticleEmitter", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    // ParticleSystem.Stop() when playing: emission ends, live particles finish their lives
+    go?.particles?.stop?.();
+    this.finish();
+  }
+});
+
+/** HitTaker.Hit: the target and up to two parents' HealthManagers. */
+export function hitTaker(target: GO | null, hit: HitInstance) {
+  for (let g = target, i = 0; g && i < 3; g = g.parent, i++) g.health?.Hit(hit);
+}
+
+registerAction("TakeDamage", class extends Action {
+  onEnter() {
+    const target = this.goParam("Target");
+    hitTaker(target, {
+      source: this.owner,
+      attackType: this.get<number>("AttackType", 0) as AttackTypes,
+      circleDirection: !!this.get<boolean>("CircleDirection", false),
+      damageDealt: this.get<number>("DamageDealt", 0),
+      direction: this.get<number>("Direction", 0),
+      ignoreInvulnerable: !!this.get<boolean>("IgnoreInvulnerable", false),
+      magnitudeMultiplier: this.get<number>("MagnitudeMultiplier", 0),
+      multiplier: this.isNone("Multiplier") ? 1 : this.get<number>("Multiplier", 1),
+    });
+    this.finish();
+  }
+});
+
+registerAction("Tk2dSpriteSetColor", class extends EveryFrame {
+  get everyFrame() {
+    return !!this.raw<boolean>("everyframe");
+  }
+  tick() {
+    const go = this.ownerTarget();
+    if (!go?.anim) return;
+    const c = this.get<{ r: number; g: number; b: number; a: number }>("color");
+    go.color = [c.r, c.g, c.b, c.a];
+  }
+});
+
+/** Trigger2dEvent (tag filter only) and Trigger2dEventLayer (tag + layer), via the PlayMakerUnity2DProxy delegates. */
+abstract class TriggerEventBase extends Action {
+  private h = (other: GO) => this.fire(other);
+  private set_: Set<(o: GO) => void> | null = null;
+  abstract matches(other: GO): boolean;
+  onEnter() {
+    const t = this.raw<number>("trigger");
+    this.set_ = t === 0 ? this.owner.onTriggerEnter : t === 1 ? this.owner.onTriggerStay : this.owner.onTriggerExit;
+    this.set_.add(this.h);
+  }
+  onExit() {
+    this.set_?.delete(this.h);
+  }
+  protected tagOk(other: GO, untaggedMatchesAll: boolean) {
+    if (this.isNone("collideTag")) return true;
+    const tag = this.get<string>("collideTag", "");
+    return !tag || other.tag === tag || (untaggedMatchesAll && tag === "Untagged");
+  }
+  private fire(other: GO) {
+    if (!this.matches(other)) return;
+    this.set("storeCollider", other);
+    this.event(this.ev("sendEvent"));
+  }
+}
+
+registerAction("Trigger2dEvent", class extends TriggerEventBase {
+  matches(other: GO) {
+    return this.tagOk(other, true);
+  }
+});
+
+registerAction("Trigger2dEventLayer", class extends TriggerEventBase {
+  matches(other: GO) {
+    return this.tagOk(other, false) && (this.isNone("collideLayer") || other.layer === this.get<number>("collideLayer"));
+  }
+});
+
+registerAction("WaitRandom", class extends Action {
+  private time = 0;
+  private timer = 0;
+  private start = 0;
+  onEnter() {
+    this.time = rand(this.get("timeMin"), this.get("timeMax"));
+    if (this.time <= 0) {
+      this.event(this.ev("finishEvent"));
+      this.finish();
+    } else {
+      this.start = Time.unscaledTime;
+      this.timer = 0;
+    }
+  }
+  onUpdate() {
+    if (this.raw<boolean>("realTime")) this.timer = Time.unscaledTime - this.start;
+    else this.timer += Time.deltaTime;
+    if (this.timer >= this.time) {
+      this.finish();
+      this.event(this.ev("finishEvent"));
+    }
+  }
+});
+
+// ------------------------------------------------------------- native enemy components (walker.ts)
+
+registerAction("GetComponent", class extends EveryFrame {
+  tick() {
+    const go = this.ownerTarget();
+    const p = this.p("storeComponent") as { typeName?: string } | undefined;
+    if (!go || this.isNone("storeComponent") || !p?.typeName) return;
+    this.set("storeComponent", go.components.get(p.typeName) ?? null);
+  }
+});
+
+registerAction("FindAlertRange", class extends Action {
+  onEnter() {
+    this.set("storeResult", AlertRange.find(this.ownerTarget("target"), this.raw<string>("childName") ?? ""));
+    this.finish();
+  }
+});
+
+registerAction("CheckAlertRange", class extends EveryFrame {
+  tick() {
+    const a = this.get<AlertRange | null>("alertRange", null);
+    this.set("storeResult", a instanceof AlertRange ? a.isHeroInRange : false);
+  }
+});
+
+registerAction("GetCanSeeHero", class extends EveryFrame {
+  tick() {
+    const l = this.get<LineOfSightDetector | null>("lineOfSightDetector", null);
+    this.set("storeResult", l instanceof LineOfSightDetector ? l.canSeeHero : false);
+  }
+});
+
+/** WalkerAction: the target's Walker; Apply on enter (and every frame when everyFrame). */
+abstract class WalkerAction extends Action {
+  private walker: Walker | null = null;
+  abstract apply(w: Walker): void;
+  onEnter() {
+    const go = this.ownerTarget("target");
+    this.walker = (go?.components.get("Walker") as Walker | undefined) ?? null;
+    if (this.walker) this.apply(this.walker);
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  onUpdate() {
+    if (this.walker) this.apply(this.walker);
+  }
+}
+
+registerAction("StartWalker", class extends WalkerAction {
+  apply(w: Walker) {
+    if (this.isNone("walkRight")) w.startMoving();
+    else w.go_(this.get<boolean>("walkRight") ? 1 : -1);
+    w.clearTurnCooldown();
+  }
+});
+
+registerAction("StopWalker", class extends WalkerAction {
+  apply(w: Walker) {
+    w.stop(StopReasons.Controlled);
+  }
+});
+
+registerAction("SetWalkerFacing", class extends WalkerAction {
+  apply(w: Walker) {
+    if (this.get<boolean>("randomStartDir", false)) w.changeFacing(Math.random() < 0.5 ? 1 : -1);
+    else if (!this.isNone("walkRight")) w.changeFacing(this.get<boolean>("walkRight") ? 1 : -1);
+  }
+});
+
+registerAction("FlipScale", class extends Action {
+  onEnter() {
+    this.flip();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  onUpdate() {
+    if (!this.raw<boolean>("lateUpdate")) this.flip();
+  }
+  onLateUpdate() {
+    if (this.raw<boolean>("lateUpdate")) this.flip();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  private flip() {
+    const go = this.ownerTarget();
+    if (!go) return;
+    if (this.raw<boolean>("flipHorizontally")) go.setScaleX(-go.sx);
+    if (this.raw<boolean>("flipVertically")) go.setScaleY(-go.sy);
+  }
+});
+
+registerAction("SetAudioPitch", class extends EveryFrame {
+  tick() {
+    // AudioSource.pitch: used for the next one-shot / loop started on this source
+    const go = this.ownerTarget();
+    if (go && !this.isNone("pitch")) go.audioPitch = this.get<number>("pitch", 1);
+  }
+});
+
+/**
+ * ReceivedDamage: OnCollisionEnter2D / OnTriggerEnter2D / OnTriggerStay2D (PlayMakerUnity2DProxy) with an object
+ * carrying the named FSM (the Knight's slash "damages_enemy") whose damageDealt > 0 → store it, send the event.
+ */
+registerAction("ReceivedDamage", class extends Action {
+  private onTrig = (o: GO) => this.check(o);
+  private onCol = (c: ContactEvent) => {
+    const o = this.fsm.graph.colliderGO(c.collider);
+    if (o) this.check(o);
+  };
+  onEnter() {
+    this.owner.onCollisionEnter.add(this.onCol);
+    this.owner.onTriggerEnter.add(this.onTrig);
+    this.owner.onTriggerStay.add(this.onTrig);
+  }
+  onExit() {
+    this.owner.onCollisionEnter.delete(this.onCol);
+    this.owner.onTriggerEnter.delete(this.onTrig);
+    this.owner.onTriggerStay.delete(this.onTrig);
+  }
+  private check(o: GO) {
+    const tag = this.isNone("collideTag") ? "" : this.get<string>("collideTag", "");
+    if (tag && o.tag !== tag) return;
+    if (this.get<boolean>("ignoreAcid", false) && o.tag === "Acid") return;
+    if (this.get<boolean>("ignoreWater", false) && o.tag === "Water Surface") return;
+    this.set("storeGameObject", o);
+    const f = o.fsm(this.get<string>("fsmName", ""));
+    if (f && ((f.vars.get("damageDealt")?.value as number) ?? 0) > 0) {
+      this.set("storeGameObject", o);
+      this.event(this.ev("sendEvent"));
+    }
+  }
+});
+
+/** AudioPlayInState: play the AudioSource (unless already playing), stop it when the state exits. */
+registerAction("AudioPlayInState", class extends Action {
+  private go: GO | null = null;
+  onEnter() {
+    this.go = this.ownerTarget();
+    if (!this.go) return;
+    if (!this.isNone("volume")) this.go.audioVolume = this.get<number>("volume", 1);
+    if (!this.go.audioHandle) host(this).playSource(this.go);
+  }
+  onExit() {
+    if (this.go) host(this).stopSource(this.go);
+  }
+});
+
+/** SendEventByScale: positive / negative x (or y) scale, world (lossy) or local. */
+registerAction("SendEventByScale", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    if (!go) return;
+    const world = (this.raw<number>("space") ?? 0) === 0;
+    const xs = this.raw<boolean>("xScale") !== false;
+    const v = xs ? (world ? go.worldScaleX : go.sx) : (world ? go.worldScaleY : go.sy);
+    this.fsm.eventTo(this.params.eventTarget as EventTargetParam, (v > 0 ? this.ev("positiveEvent") : this.ev("negativeEvent")) ?? "");
+    this.finish();
+  }
+});
+
+/** SendMessageV2: SendMessage to a MonoBehaviour method (handlers registered in go.messages). */
+registerAction("SendMessageV2", class extends Action {
+  onEnter() {
+    this.send();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  onUpdate() {
+    this.send();
+  }
+  private send() {
+    const go = this.ownerTarget();
+    const call = this.params.functionCall as { FunctionName: string; parameterType: string; parameter?: { value?: unknown } } | undefined;
+    if (!go || !call) return;
+    const arg = call.parameterType === "None" ? undefined : this.fsm.read(call.parameter as never, call.parameter?.value);
+    go.messages.get(call.FunctionName)?.(arg);
+  }
+});
+
+/** SetAngularVelocity2d (Rigidbody2D.angularVelocity, degrees/s), on enter and in FixedUpdate. */
+registerAction("SetAngularVelocity2d", class extends BodyAction {
+  apply(go: GO) {
+    if (go.body && !this.isNone("angularVelocity")) go.angularVelocity = this.get<number>("angularVelocity");
+  }
+});

@@ -56,8 +56,15 @@ export function loadBindings(): Bindings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const saved = JSON.parse(raw) as Partial<Bindings>;
-      for (const a of ACTIONS) if (saved[a.name]) d[a.name] = { keys: saved[a.name]!.keys ?? [], pad: saved[a.name]!.pad ?? [] };
+      const saved = JSON.parse(raw) as Record<string, { keys?: unknown; pad?: unknown } | undefined>;
+      for (const a of ACTIONS) {
+        const s = saved?.[a.name];
+        if (!s || typeof s !== "object") continue;
+        d[a.name] = {
+          keys: Array.isArray(s.keys) ? s.keys.filter((k): k is string => typeof k === "string") : d[a.name].keys,
+          pad: Array.isArray(s.pad) ? s.pad.filter((p): p is number => Number.isInteger(p) && p >= 0 && p < 32) : d[a.name].pad,
+        };
+      }
     }
   } catch {
     /* storage unavailable */
@@ -150,7 +157,7 @@ export class Input {
     target.addEventListener("mousedown", (e) => {
       const code = mouseCode(e.button);
       if (e.button >= 3 || (this.enabled && this.isBound(code) && !isUi(e))) e.preventDefault();
-      this.down.add(code);
+      if (!isUi(e)) this.down.add(code);
     }, true);
     target.addEventListener("mouseup", (e) => {
       const code = mouseCode(e.button);
@@ -169,6 +176,14 @@ export class Input {
     } catch {
       /* history unavailable */
     }
+  }
+
+  /** Forget held/tapped keys (entering or leaving a menu): nothing carries over as a press. */
+  reset() {
+    this.down.clear();
+    this.tapped.clear();
+    for (const a of ACTIONS) this.actions[a.name].commit(0);
+    this.moveX = this.moveY = 0;
   }
 
   setBindings(b: Bindings) {

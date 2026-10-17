@@ -1,4 +1,6 @@
 // WebAudio playback for extracted clips (public/extracted/audio/<bank>/manifest.json).
+import { type AudioSourceSpec, curveConstant, dopplerFactor, DOPPLER_FACTOR, type SpatialResult, spatialize, type Vec3 } from "./spatial";
+import { LISTENER_Z } from "./audioSources";
 
 interface ManifestEntry { file: string; length?: number }
 
@@ -58,7 +60,7 @@ export class AudioBank {
   }
 
   /** Read the manifest and queue every clip; the bank is usable immediately and fills in as clips decode. */
-  static async load(ctx: AudioContext, base: string, name: string, onCreate?: (bank: AudioBank) => void): Promise<AudioBank> {
+  static async load(ctx: AudioContext, base: string, name: string, onCreate?: (bank: AudioBank) => void, priority = 0): Promise<AudioBank> {
     const bank = new AudioBank(name);
     onCreate?.(bank);
     let manifest: Record<string, ManifestEntry> = {};
@@ -71,7 +73,7 @@ export class AudioBank {
     const entries = Object.entries(manifest);
     bank.pending = entries.length;
     if (!entries.length) bank.resolveDone();
-    for (const [clip, e] of entries) queue.push({ bank, clip, url: `${base}/${e.file}`, length: e.length ?? 1, priority: wanted.has(clip) ? 1 : 0 });
+    for (const [clip, e] of entries) queue.push({ bank, clip, url: `${base}/${e.file}`, length: e.length ?? 1, priority: wanted.has(clip) ? Math.max(1, priority) : priority });
     pump(ctx);
     return bank;
   }
@@ -95,12 +97,24 @@ export class AudioBank {
   }
 }
 
+/** A world position, read every frame for a playing source (pass a GameObject to follow it, a copy to stay put). */
+export interface AudioPos {
+  readonly x: number;
+  readonly y: number;
+  readonly z?: number;
+}
+
 export interface PlayOptions {
   volume?: number;
+  /** AudioSource.pitch; defaults to the source's own pitch. */
   pitch?: number;
   loop?: boolean;
   /** Menu sound: bypasses the current fight's session so it isn't cut when the fight is torn down. */
   ui?: boolean;
+  /** The AudioSource the clip plays on (its spatial settings). Absent = plain 2D playback. */
+  source?: AudioSourceSpec;
+  /** Where that AudioSource is (needed when its spatialBlend is above 0). */
+  at?: AudioPos;
 }
 
 /** All gameplay sounds of one fight, routed through one gain node so they can be silenced together. */
@@ -108,6 +122,30 @@ interface Session {
   bus: GainNode;
   sources: Map<AudioBufferSourceNode, { loop: boolean }>;
 }
+
+/** A playing source with spatialBlend > 0: its gains/pan/pitch follow the source and the listener every frame. */
+interface Voice {
+  clip: string;
+  src: AudioBufferSourceNode;
+  spec: AudioSourceSpec;
+  pos: AudioPos;
+  pitch: number;
+  /** 2D path gain (null when spatialBlend is always 1). */
+  g2: GainNode | null;
+  /** 3D path: mono downmix gain → constant-power panner. */
+  g3: GainNode;
+  pan: StereoPannerNode;
+  res: SpatialResult;
+  prev: Vec3;
+  vel: Vec3;
+  fresh: boolean;
+  rate: number;
+  /** Last targets set on [g2, g3, pan]. */
+  last: [number, number, number];
+}
+
+/** Smoothing of per-frame parameter changes (FMOD ramps 3D volume changes over a mix block). */
+const PARAM_TC = 0.008;
 
 export class AudioSystem {
   readonly ctx: AudioContext;
@@ -145,7 +183,8 @@ export class AudioSystem {
   private pendingMusic: { clip: string; volume: number; fadeIn: number } | null = null;
 
   /** Load a bank in the background; resolves when decoded. Never blocks gameplay. */
-  loadBank(base: string, name: string): Promise<AudioBank> {
+  /** `priority`: banks with a higher value download first (menu sounds before gameplay sounds). */
+  loadBank(base: string, name: string, priority = 0): Promise<AudioBank> {
     let p = this.loading.get(name);
     if (!p) {
       p = AudioBank.load(this.ctx, base, name, (bank) => {
@@ -155,7 +194,7 @@ export class AudioSystem {
           const pm = this.pendingMusic;
           if (pm && pm.clip === clip) this.playMusic(pm.clip, pm.volume, pm.fadeIn);
         };
-      });
+      }, priority);
       this.loading.set(name, p);
     }
     return p;
@@ -173,24 +212,139 @@ export class AudioSystem {
     return !!this.find(clip);
   }
 
-  /** AudioSource.PlayOneShot */
+  /** AudioSource.Play / PlayOneShot on a source with `opts.source` settings at `opts.at`. */
   play(clip: string, opts: PlayOptions = {}) {
     const buf = this.find(clip);
     if (!buf) return null;
-    const src = this.ctx.createBufferSource();
+    const ctx = this.ctx;
+    const spec = opts.ui ? undefined : opts.source;
+    const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.playbackRate.value = opts.pitch ?? 1;
+    const pitch = opts.pitch ?? spec?.pitch ?? 1;
+    src.playbackRate.value = pitch;
     src.loop = !!opts.loop;
-    const g = this.ctx.createGain();
+    const g = ctx.createGain();
     g.gain.value = opts.volume ?? 1;
     const session = opts.ui ? null : this.session;
-    src.connect(g).connect(session ? session.bus : this.sfxBus);
-    if (session) {
-      session.sources.set(src, { loop: src.loop });
-      src.onended = () => session.sources.delete(src);
+    const out = session ? session.bus : this.sfxBus;
+    src.connect(g);
+    const blend = spec ? curveConstant(spec.spatialBlend) : 0;
+    let voice: Voice | null = null;
+    if (!spec || blend === 0 || !opts.at) {
+      // 2D: the clip as is (Pan2D is 0 on every HK source used here; StereoPanner approximates FMOD's pan otherwise)
+      if (spec && spec.panStereo !== 0) {
+        const p = ctx.createStereoPanner();
+        p.pan.value = spec.panStereo;
+        g.connect(p).connect(out);
+      } else g.connect(out);
+    } else {
+      let g2: GainNode | null = null;
+      if (blend !== 1) {
+        g2 = ctx.createGain();
+        g.connect(g2).connect(out);
+      }
+      // 3D: FMOD collapses a spread-0 source to one point: mono downmix, then constant-power pan
+      const g3 = ctx.createGain();
+      g3.channelCount = 1;
+      g3.channelCountMode = "explicit";
+      g3.channelInterpretation = "speakers";
+      const pan = ctx.createStereoPanner();
+      g.connect(g3).connect(pan).connect(out);
+      const p = opts.at;
+      const pos = { x: p.x, y: p.y, z: p.z ?? 0 };
+      voice = {
+        clip, src, spec, pos: p, pitch, g2, g3, pan, prev: pos, vel: { x: 0, y: 0, z: 0 }, fresh: true, rate: pitch,
+        last: [0, 0, 0], res: { distance: 0, blend: 0, attenuation: 1, gain2D: 1, gainL: 0, gainR: 0, gain3D: 0, pan3D: 0 },
+      };
+      this.voices.add(voice);
+      this.updateVoice(voice, true);
+    }
+    if (session) session.sources.set(src, { loop: src.loop });
+    if (session || voice) {
+      src.onended = () => {
+        session?.sources.delete(src);
+        if (voice) this.voices.delete(voice);
+      };
     }
     src.start();
-    return { stop: () => { try { src.stop(); } catch { /* already stopped */ } } };
+    return { stop: () => { try { src.stop(); } catch { /* already stopped */ } }, gain: g.gain };
+  }
+
+  // ---- 3D: the AudioListener (main camera) and the sources with spatialBlend > 0
+
+  private readonly voices = new Set<Voice>();
+  private readonly listener: Vec3 = { x: 0, y: 0, z: LISTENER_Z };
+  private readonly listenerVel: Vec3 = { x: 0, y: 0, z: 0 };
+  private listenerFresh = true;
+
+  /**
+   * Move the AudioListener (call once per frame after the camera moved, with Time.deltaTime) and update every
+   * playing 3D source. Velocities for the doppler shift come from the position change, as Unity derives them.
+   */
+  setListener(x: number, y: number, z: number, dt: number) {
+    const l = this.listener, v = this.listenerVel;
+    if (this.listenerFresh) {
+      this.listenerFresh = false;
+      v.x = v.y = v.z = 0;
+    } else if (dt > 0) {
+      v.x = (x - l.x) / dt;
+      v.y = (y - l.y) / dt;
+      v.z = (z - l.z) / dt;
+    }
+    l.x = x;
+    l.y = y;
+    l.z = z;
+    for (const voice of this.voices) this.updateVoice(voice, false, dt);
+  }
+
+  private updateVoice(vo: Voice, initial: boolean, dt = 0) {
+    const p = vo.pos;
+    const x = p.x, y = p.y, z = p.z ?? 0;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (vo.fresh) vo.fresh = false;
+    else if (dt > 0) {
+      vo.vel.x = (x - vo.prev.x) / dt;
+      vo.vel.y = (y - vo.prev.y) / dt;
+      vo.vel.z = (z - vo.prev.z) / dt;
+    }
+    vo.prev.x = x;
+    vo.prev.y = y;
+    vo.prev.z = z;
+    const r = spatialize(vo.spec, vo.prev, this.listener, vo.res);
+    const t = this.ctx.currentTime;
+    const last = vo.last;
+    const set = (param: AudioParam, i: number, value: number) => {
+      if (initial) param.value = value;
+      else if (Math.abs(value - last[i]) > 1e-4) param.setTargetAtTime(value, t, PARAM_TC);
+      else return;
+      last[i] = value;
+    };
+    if (vo.g2) set(vo.g2.gain, 0, r.gain2D);
+    set(vo.g3.gain, 1, r.gain3D);
+    set(vo.pan.pan, 2, r.pan3D);
+    const dl = vo.spec.dopplerLevel * DOPPLER_FACTOR * r.blend;
+    if (dl > 0) {
+      const rate = vo.pitch * dopplerFactor(dl, vo.prev, vo.vel, this.listener, this.listenerVel);
+      if (Math.abs(rate - vo.rate) > 1e-4) {
+        if (initial) vo.src.playbackRate.value = rate;
+        else vo.src.playbackRate.setTargetAtTime(rate, t, PARAM_TC);
+        vo.rate = rate;
+      }
+    }
+  }
+
+  /** Diagnostics: the current 3D sources and their computed gains. */
+  debugVoices() {
+    return [...this.voices].map((v) => ({
+      clip: v.clip, source: v.spec.name, x: v.prev.x, y: v.prev.y, z: v.prev.z, distance: v.res.distance,
+      blend: v.res.blend, attenuation: v.res.attenuation, gain2D: v.res.gain2D, gainL: v.res.gainL, gainR: v.res.gainR,
+      pan: v.res.pan3D, rate: v.rate,
+    }));
+  }
+
+  /** Diagnostics: the listener position. */
+  debugListener() {
+    return { ...this.listener };
   }
 
   /** Start routing gameplay sounds into a fresh session (a new fight); any previous one is silenced. */
@@ -199,6 +353,7 @@ export class AudioSystem {
     const bus = this.ctx.createGain();
     bus.connect(this.sfxBus);
     this.session = { bus, sources: new Map() };
+    this.listenerFresh = true;
   }
 
   /** Stop the session's looping sources (a fight that is over but still on screen), letting one-shots finish. */
@@ -211,6 +366,16 @@ export class AudioSystem {
       try { src.stop(t + fadeOut); } catch { /* already stopped */ }
       s.sources.delete(src);
     }
+  }
+
+  /** Pause menu: silence the fight's sounds without stopping them (menu sounds and music keep playing). */
+  setSessionMuted(muted: boolean) {
+    const s = this.session;
+    if (!s) return;
+    const t = this.ctx.currentTime;
+    s.bus.gain.cancelScheduledValues(t);
+    s.bus.gain.setValueAtTime(s.bus.gain.value, t);
+    s.bus.gain.linearRampToValueAtTime(muted ? 0 : 1, t + 0.05);
   }
 
   /** Fade out and stop every sound of the current fight. */
@@ -269,7 +434,11 @@ export interface Volumes { master: number; sfx: number; music: number }
 function loadVolumes(): Volumes {
   try {
     const raw = localStorage.getItem("hkbt.volume.v1");
-    if (raw) return { master: 1, sfx: 1, music: 0.8, ...JSON.parse(raw) };
+    if (raw) {
+      const v = JSON.parse(raw) as Record<string, unknown>;
+      const num = (x: unknown, def: number) => (typeof x === "number" && Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : def);
+      return { master: num(v?.master, 1), sfx: num(v?.sfx, 1), music: num(v?.music, 0.8) };
+    }
   } catch {
     /* storage unavailable */
   }

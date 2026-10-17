@@ -1,16 +1,21 @@
 // Runs a SceneGraph of FSM-driven GameObjects inside a Fight (implements the Enemy hooks).
-import { type Box, type Collider, FIXED_DT, Layer, polygonOverlapsBox, type Vec2, type World } from "../engine/physics";
+import { type Box, type Collider, FIXED_DT, GRAVITY, Layer, layersCollide, polygonOverlapsBox, polygonsOverlap, type Vec2, type World } from "../engine/physics";
 import { Time } from "../engine/time";
-import { AttackTypes, HealthManager, type HitInstance } from "../enemy/healthManager";
+import { AttackTypes, HealthManager, type HitInstance, roundToInt } from "../enemy/healthManager";
 import type { Enemy, Fight } from "../game/fight";
 import type { NailSlash } from "../hero/nailSlash";
 import type { Drawable } from "../render/view";
 import { loadJson } from "../engine/assets";
 import "./actions";
-import { type GO, SceneGraph } from "./gameObject";
+import { GO, SceneGraph } from "./gameObject";
 import type { FsmHost } from "./host";
 import { Fsm, GlobalVars } from "./runtime";
 import type { FsmData } from "./types";
+
+/** A collider taking part in trigger messages this physics step. */
+interface TriggerShape { go: GO; box: Box; poly: Vec2[] | null; layer: number; isTrigger: boolean; rb: GO | null }
+
+const DEG = Math.PI / 180;
 
 export class FsmWorld implements Enemy {
   readonly name = "scene";
@@ -19,7 +24,13 @@ export class FsmWorld implements Enemy {
   readonly graph: SceneGraph;
   readonly globals = new GlobalVars();
   readonly heroGO: GO;
+  /** Knight/HeroBox: the trigger the game's damage and "Player"-tag checks see (layer 20 Hero Box). */
+  readonly heroBoxGO: GO;
   readonly cameraGO: GO;
+  /** Stand-ins for the Knight's slash objects (tag "Nail Attack", layer 17, with a damages_enemy "direction"). */
+  private slashProxies = new Map<NailSlash, GO>();
+  /** Stand-ins for static world colliders (terrain) seen by trigger handlers. */
+  private colliderProxies = new Map<Collider, GO>();
   /** Per-slash CheckSendEventLimit: targets already hit by the current swing. */
   private slashTargets = new Map<NailSlash, Set<GO>>();
 
@@ -29,6 +40,9 @@ export class FsmWorld implements Enemy {
     this.heroGO = this.graph.create("Knight");
     this.heroGO.tag = "Player";
     this.heroGO.layer = Layer.PLAYER;
+    this.heroBoxGO = this.graph.create("HeroBox", this.heroGO);
+    this.heroBoxGO.tag = "Player";
+    this.heroBoxGO.layer = Layer.HERO_BOX;
     // _GameCameras/CameraParent (tag CameraParent, carries the CameraShake FSM) with its tk2dCamera child
     // (tag MainCamera) 38.1 units in front of the gameplay plane
     this.cameraGO = this.graph.create("CameraParent");
@@ -39,6 +53,11 @@ export class FsmWorld implements Enemy {
     this.graph.host = { ...host, hero: this.heroGO, camera: this.cameraGO };
     this.globals.get("CameraParent").value = this.cameraGO;
     this.globals.get("HeroLightObject").value = null;
+    this.graph.colliderGO = (c) => {
+      if (c.owner instanceof GO) return c.owner;
+      for (const go of this.graph.objects) if (go.terrainCollider === c || go.solidCollider === c || go.worldColliders.includes(c)) return go;
+      return this.colliderProxy(c);
+    };
     this.syncHero();
   }
 
@@ -47,24 +66,44 @@ export class FsmWorld implements Enemy {
     return new Fsm(go, data, this.graph, this.globals, overrides);
   }
 
-  /** HealthManager wired to the fight (hit effects, soul, death). */
-  addHealth(go: GO, hp: number, opts: { enemyType?: number; onDeath?: (dir: number | null, type: AttackTypes) => void; onHit?: (h: HitInstance, dir: number) => void } = {}) {
+  /**
+   * HealthManager wired to the fight (hit effects, soul, death).
+   * `hitEffects` replaces the default IHitEffectReciever (InfectedEnemyEffects: flashInfected + enemy_damage), e.g.
+   * EnemyHitEffectsArmoured; `sendHitTo` is HealthManager.sendHitTo.
+   */
+  addHealth(go: GO, hp: number, opts: {
+    enemyType?: number;
+    onDeath?: (dir: number | null, type: AttackTypes) => void;
+    onHit?: (h: HitInstance, dir: number) => void;
+    hitEffects?: (h: HitInstance, dir: number) => void;
+    sendHitTo?: GO;
+    /** HealthManager.effectOrigin and its strikeNailPrefab ("Strike Nail R", nail and Generic hits). */
+    effectOrigin?: Vec2;
+    strikeEffect?: boolean;
+  } = {}) {
     const f = this.fight;
     const hm = new HealthManager(hp, {
       sendEvent: (n) => go.sendEvent(n),
       position: () => ({ x: go.x, y: go.y }),
       hero: f.hero,
       freezeMoment: (t) => f.freezeMomentType(t),
+      sendHitTo: opts.sendHitTo ? () => opts.sendHitTo!.sendEvent("HIT") : undefined,
       onHitEffects: (h, dir) => {
-        go.flash.play("flashInfected");
+        if (!opts.hitEffects) go.flash.play("flashInfected");
+        const eo = opts.effectOrigin ?? { x: 0, y: 0 };
         if (h.attackType === AttackTypes.Nail || h.attackType === AttackTypes.NailBeam) {
-          f.fx.nailImpact((h.source.x + go.x) / 2, (h.source.y + go.y) / 2, dir);
+          const mx = (h.source.x + go.x) / 2 + eo.x, my = (h.source.y + go.y) / 2 + eo.y;
+          if (opts.strikeEffect) f.fx.play("Sword", mx, my);
+          f.fx.nailImpact(mx, my, dir);
+        } else if (h.attackType === AttackTypes.Generic && opts.strikeEffect) {
+          f.fx.play("Sword", go.x + eo.x, go.y + eo.y);
         }
-        f.sfx("enemy_damage", 1);
+        if (opts.hitEffects) opts.hitEffects(h, dir);
+        else f.sfx("enemy_damage", 1, 1, { x: go.x, y: go.y, z: go.z }); // Audio Player Actor at transform.position
         if (go.recoil && go.recoil.state === 0) this.startRecoil(go, dir, h.magnitudeMultiplier);
         opts.onHit?.(h, dir);
       },
-      onBlocked: () => f.sfx("sword_hit_reject"),
+      onBlocked: () => f.sfx("sword_hit_reject", 1, 1, { x: go.x, y: go.y, z: go.z }),
       onDeath: (dir, type) => {
         if (go.battleScene) {
           const bc = go.battleScene.fsm("Battle Control")?.vars.get("Battle Enemies");
@@ -112,18 +151,89 @@ export class FsmWorld implements Enemy {
     }
     // physics
     const world = this.graph.world;
+    this.syncWorldColliders();
     for (const go of this.graph.objects) this.syncDetector(go);
     for (const go of this.live()) {
-      if (!go.body || !go.colliderEnabled) continue;
+      if (!go.body) continue;
+      const rigid = go.body.rigid;
+      if (rigid) {
+        // free rotation: transform rotation / angular velocity written by actions (SetRotation, AddTorque2d…) reach
+        // the body; a child collider that came or went rebuilds its shapes and mass
+        if (go.rigidShapesChanged()) go.syncBodyShape();
+        if (go.rot !== go.rigidRotSeen) {
+          rigid.angle = ((go.rot + (go.parent ? go.parent.worldRot : 0)) * Math.PI) / 180;
+          rigid.wake();
+        }
+        if (go.angularVelocity !== go.rigidAvSeen) {
+          rigid.w = (go.angularVelocity * Math.PI) / 180;
+          rigid.wake();
+        }
+      }
+      if (!go.colliderEnabled) {
+        // a dynamic Rigidbody2D without an enabled collider still moves under gravity, it just touches nothing
+        const b = go.body;
+        if (rigid) rigid.integrateFree(b, FIXED_DT, GRAVITY);
+        else {
+          b.prevX = b.x;
+          b.prevY = b.y;
+          if (!b.kinematic) b.vy += GRAVITY * b.gravityScale * FIXED_DT;
+          b.x += b.vx * FIXED_DT;
+          b.y += b.vy * FIXED_DT;
+        }
+        if (rigid) this.syncRigidTransform(go);
+        continue;
+      }
       go.preStepVel = { x: go.body.vx, y: go.body.vy };
       const { enter, stay, exit } = go.body.step(world, FIXED_DT);
+      if (rigid) this.syncRigidTransform(go);
+      go.grounded = false;
       for (const c of enter) {
+        if (c.normal.y > 0.5) go.grounded = true;
         if (go.bounceFactor) this.objectBounce(go, c.normal);
         for (const h of [...go.onCollisionEnter]) h(c);
       }
-      for (const c of stay) for (const h of [...go.onCollisionStay]) h(c);
+      for (const c of stay) {
+        if (c.normal.y > 0.5) go.grounded = true;
+        for (const h of [...go.onCollisionStay]) h(c);
+      }
       for (const c of exit) for (const h of [...go.onCollisionExit]) h(c);
       this.syncDetector(go);
+    }
+    // Free bodies rotate inside their solver (contact torque, friction, angular drag). A frozen-rotation body ignores
+    // angular velocity; only a kinematic one turns by it.
+    for (const go of this.live()) {
+      if (!go.body || go.body.rigid || !go.body.kinematic || go.angularVelocity === 0) continue;
+      go.rot += go.angularVelocity * FIXED_DT;
+    }
+  }
+
+  /** The free body's pose and spin back onto the transform (Rigidbody2D → Transform sync). */
+  private syncRigidTransform(go: GO) {
+    const r = go.body!.rigid!;
+    go.rot = go.rigidRotSeen = (r.angle * 180) / Math.PI - (go.parent ? go.parent.worldRot : 0);
+    go.angularVelocity = go.rigidAvSeen = (r.w * 180) / Math.PI;
+  }
+
+  /**
+   * Colliders owned by objects follow them: an object's solid box (FK Terrain Block) is placed on the object and
+   * every owned collider is enabled only while the object is active (deactivating "Break Floor" removes its boxes).
+   */
+  private syncWorldColliders() {
+    for (const go of this.graph.objects) {
+      if (!go.solidCollider && !go.terrainCollider && !go.worldColliders.length) continue;
+      const on = go.activeInHierarchy && !go.destroyed;
+      if (go.solidCollider) {
+        const b = go.worldBox();
+        if (b) go.solidCollider.box = b;
+        if (!go.solidCollider.movable) {
+          // its box follows the object: keep it out of World's static grid
+          go.solidCollider.movable = true;
+          this.graph.world.invalidate();
+        }
+        go.solidCollider.enabled = on && go.colliderEnabled;
+      }
+      if (go.terrainCollider) go.terrainCollider.enabled = on && go.colliderEnabled;
+      for (const c of go.worldColliders) c.enabled = on;
     }
   }
 
@@ -159,24 +269,139 @@ export class FsmWorld implements Enemy {
     d.proxy.box = { x0: cx + ox - px, y0: cy + oy - py, x1: cx + ox + px, y1: cy + oy + py };
   }
 
-  /** Trigger colliders (Battle Range…) vs the Knight's collider. */
+  /** Proxy GameObject for a slash (created once per slash object). */
+  private slashProxy(sl: NailSlash) {
+    let go = this.slashProxies.get(sl);
+    if (!go) {
+      go = this.graph.create(sl.def.name, this.heroGO);
+      go.tag = "Nail Attack";
+      go.layer = Layer.HERO_ATTACK;
+      new Fsm(go, {
+        gameObject: sl.def.name, name: "damages_enemy", startState: "Idle", events: [], globalTransitions: [],
+        variables: { Float: { direction: 0 }, Int: { damageDealt: 0 } }, states: [{ name: "Idle", transitions: [], actions: [] }],
+      }, this.graph, this.globals);
+      this.slashProxies.set(sl, go);
+    }
+    return go;
+  }
+
+  private colliderProxy(c: Collider) {
+    let go = this.colliderProxies.get(c);
+    if (!go) {
+      go = new GO(c.name, this.graph);
+      go.layer = c.layer;
+      this.colliderProxies.set(c, go);
+    }
+    return go;
+  }
+
+  /** Every collider that can take part in a trigger message this step. */
+  private triggerShapes(): TriggerShape[] {
+    const out = this.shapesScratch;
+    out.length = 0;
+    const hero = this.fight.hero;
+    out.push({ go: this.heroGO, box: hero.body.bounds, poly: null, layer: Layer.PLAYER, isTrigger: false, rb: this.heroGO });
+    out.push({ go: this.heroBoxGO, box: hero.heroBoxBounds(), poly: null, layer: Layer.HERO_BOX, isTrigger: true, rb: this.heroGO });
+    for (const sl of Object.values(hero.slashes)) {
+      if (!sl.polyEnabled) continue;
+      const go = this.slashProxy(sl);
+      go.fsms[0].vars.get("direction")!.value = sl.slashAngle;
+      // Attacks/"Set Slash Damage": nailDamage (×1.5 rounded with Unbreakable Strength), read by ReceivedDamage
+      const pd = hero.playerData;
+      go.fsms[0].vars.get("damageDealt")!.value = pd.equipped(25) ? roundToInt(pd.nailDamage * 1.5) : pd.nailDamage;
+      const poly = sl.worldPoly();
+      out.push({ go, box: polyBounds(poly), poly, layer: Layer.HERO_ATTACK, isTrigger: true, rb: this.heroGO });
+    }
+    const owned = this.ownedScratch;
+    owned.clear();
+    for (const go of this.graph.objects) {
+      if (go.terrainCollider) owned.set(go.terrainCollider, go);
+      if (go.solidCollider) owned.set(go.solidCollider, go);
+      for (const c of go.worldColliders) owned.set(c, go);
+      if (go === this.heroGO || go === this.heroBoxGO || go.tag === "Nail Attack" || go.solidCollider) continue;
+      if (!go.colliderEnabled || !go.activeInHierarchy) continue;
+      const sh = colliderShape(go);
+      if (!sh) continue;
+      out.push({ go, box: sh.box, poly: sh.poly, layer: go.layer, isTrigger: sh.isTrigger, rb: rigidbodyOf(go) });
+    }
+    return out;
+  }
+
+  private shapesScratch: TriggerShape[] = [];
+  private ownedScratch = new Map<Collider, GO>();
+  private worldShapes = new Map<Collider, TriggerShape>();
+
+  /**
+   * Static physics-world colliders near `box` (hundreds in a room: found through the World's grid), each as one
+   * reusable shape refreshed in place. Called after triggerShapes() (which fills ownedScratch).
+   */
+  private worldShapesNear(box: Box): TriggerShape[] {
+    const out = this.nearScratch;
+    out.length = 0;
+    for (const c of this.graph.world.query(box.x0, box.y0, box.x1, box.y1)) {
+      if (c.enabled === false || c.body || c.noQuery) continue;
+      let sh = this.worldShapes.get(c);
+      if (!sh) this.worldShapes.set(c, (sh = { go: this.heroGO, box: c.box, poly: null, layer: c.layer, isTrigger: false, rb: null }));
+      sh.go = this.ownedScratch.get(c) ?? this.colliderProxy(c);
+      sh.box = c.box;
+      sh.layer = c.layer;
+      sh.isTrigger = !!c.isTrigger;
+      out.push(sh);
+    }
+    return out;
+  }
+
+  private nearScratch: TriggerShape[] = [];
+
+  /**
+   * OnTriggerEnter2D / Stay2D / Exit2D (PlayMakerUnity2DProxy delegates and native handlers) for objects that listen
+   * for them: pairs whose layers interact (Physics2D matrix), at least one trigger, at least one rigidbody, and not
+   * two colliders of the same rigidbody.
+   */
   private triggers() {
-    const hb = this.fight.hero.body.bounds;
+    let shapes: TriggerShape[] | null = null;
     for (const go of this.live()) {
-      if (!go.onTriggerEnter.size && !go.onTriggerStay.size && !go.onTriggerExit.size) continue;
-      const poly = go.worldPoly();
-      const box = go.worldBox();
-      const inside = poly ? polygonOverlapsBox(poly, hb) : box ? overlaps(box, hb) : false;
-      const was = go.triggerContacts.has(this.heroGO);
-      if (inside && !was) {
-        go.triggerContacts.add(this.heroGO);
-        for (const h of [...go.onTriggerEnter]) h(this.heroGO);
-      } else if (inside) {
-        for (const h of [...go.onTriggerStay]) h(this.heroGO);
-      } else if (was) {
-        go.triggerContacts.delete(this.heroGO);
-        for (const h of [...go.onTriggerExit]) h(this.heroGO);
+      if (!go.triggerEvents && !go.onTriggerEnter.size && !go.onTriggerStay.size && !go.onTriggerExit.size) continue;
+      if (!go.colliderEnabled) {
+        if (go.triggerContacts.size) this.exitAll(go);
+        continue;
       }
+      const sh = colliderShape(go);
+      if (!sh) continue;
+      const { box, poly, isTrigger } = sh;
+      shapes ??= this.triggerShapes();
+      const rb = rigidbodyOf(go);
+      const now = new Set<GO>();
+      // moving shapes first, then nearby static colliders (in collider order), as before
+      for (const list of [shapes, this.worldShapesNear(box)]) for (const o of list) {
+        if (!overlaps(box, o.box)) continue; // cheapest test first: most shapes are far away
+        if (o.go === go || (!isTrigger && !o.isTrigger) || (!rb && !o.rb) || (rb && rb === o.rb)) continue;
+        if (!layersCollide(go.layer, o.layer)) continue;
+        // exact shapes: polygon triggers and rotated boxes (a spinning Falling Barrel)
+        if (poly && o.poly ? !polygonsOverlap(poly, o.poly) : poly ? !polygonOverlapsBox(poly, o.box) : o.poly && !polygonOverlapsBox(o.poly, box)) continue;
+        now.add(o.go);
+      }
+      for (const o of now) {
+        if (go.destroyed || !go.activeInHierarchy) break;
+        if (!go.triggerContacts.has(o)) {
+          go.triggerContacts.add(o);
+          for (const h of [...go.onTriggerEnter]) h(o);
+        } else {
+          for (const h of [...go.onTriggerStay]) h(o);
+        }
+      }
+      for (const o of [...go.triggerContacts]) {
+        if (now.has(o)) continue;
+        go.triggerContacts.delete(o);
+        for (const h of [...go.onTriggerExit]) h(o);
+      }
+    }
+  }
+
+  private exitAll(go: GO) {
+    for (const o of [...go.triggerContacts]) {
+      go.triggerContacts.delete(o);
+      for (const h of [...go.onTriggerExit]) h(o);
     }
   }
 
@@ -269,7 +494,7 @@ export class FsmWorld implements Enemy {
   hurtColliders(): Collider[] {
     const out: Collider[] = [];
     for (const go of this.live()) {
-      if (go.layer !== Layer.ENEMIES || !go.box || !go.colliderEnabled) continue;
+      if ((go.layer !== Layer.ENEMIES && !go.nailTarget) || !go.box || !go.colliderEnabled) continue;
       // anything on the Enemies layer can be struck; damage routes up to a HealthManager
       const c = go.hurtCollider();
       if (c) out.push(c);
@@ -281,8 +506,8 @@ export class FsmWorld implements Enemy {
     const out: Collider[] = [];
     for (const go of this.live()) {
       if (!go.damageHero || go.damageHero.amount <= 0 || !go.box || !go.colliderEnabled) continue;
-      const b = go.worldBox()!;
-      out.push({ name: go.name, box: b, layer: go.layer, isTrigger: true, owner: go, damage: { ...go.damageHero } });
+      const shape = go.worldShape()!;
+      out.push({ name: go.name, ...shape, layer: go.layer, isTrigger: true, owner: go, damage: { ...go.damageHero } });
     }
     return out;
   }
@@ -330,18 +555,37 @@ export class FsmWorld implements Enemy {
     const alpha = this.fight.renderAlpha;
     const out: Drawable[] = [];
     for (const go of this.live()) {
-      if (!go.anim || !go.lib || !go.meshVisible) continue;
-      const lib = go.lib;
-      out.push({
-        sortLayer: 0, order: 0, z: go.z,
-        draw: (v) => {
-          v.setDepth(go.z);
-          lib.draw(v.ctx, go.anim!.spriteFrame, go.renderX(alpha), go.renderY(alpha), go.worldScaleX * go.spriteScaleX, go.worldScaleY, 1, {
-            color: go.color,
-            flash: go.flash.fx,
-          });
-        },
-      });
+      if (!go.meshVisible) continue;
+      if (go.anim && go.lib) {
+        const lib = go.lib;
+        out.push({
+          sortLayer: 0, order: 0, z: go.z,
+          draw: (v) => {
+            v.setDepth(go.z);
+            lib.draw(v.ctx, go.anim!.spriteFrame, go.renderX(alpha), go.renderY(alpha), go.worldScaleX * go.spriteScaleX, go.worldScaleY, 1, {
+              color: go.color,
+              flash: go.flash.fx,
+            }, go.worldRot * DEG);
+          },
+        });
+      } else if (go.sprite?.img) {
+        const sp = go.sprite;
+        out.push({
+          sortLayer: 0, order: 0, z: go.z,
+          draw: (v) => {
+            v.setDepth(go.z);
+            const ctx = v.ctx;
+            const w = sp.w / sp.ppu, h = sp.h / sp.ppu;
+            ctx.save();
+            ctx.translate(go.renderX(alpha), go.renderY(alpha));
+            if (go.worldRot) ctx.rotate(go.worldRot * DEG);
+            ctx.scale(go.worldScaleX, -go.worldScaleY);
+            if (go.color[3] !== 1) ctx.globalAlpha = go.color[3];
+            ctx.drawImage(sp.img!, -sp.pivot[0] * w, -(1 - sp.pivot[1]) * h, w, h);
+            ctx.restore();
+          },
+        });
+      }
     }
     return out;
   }
@@ -354,6 +598,40 @@ export class FsmWorld implements Enemy {
 
 function overlaps(a: Box, b: Box) {
   return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+}
+
+function polyBounds(poly: Vec2[]): Box {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of poly) {
+    if (p.x < x0) x0 = p.x;
+    if (p.y < y0) y0 = p.y;
+    if (p.x > x1) x1 = p.x;
+    if (p.y > y1) y1 = p.y;
+  }
+  return { x0, y0, x1, y1 };
+}
+
+/**
+ * An object's collider for trigger tests: its PolygonCollider2D (a trigger), else its BoxCollider2D — the exact
+ * rotated quad when the object is rotated, as Physics2D overlaps it.
+ */
+function colliderShape(go: GO): { box: Box; poly: Vec2[] | null; isTrigger: boolean } | null {
+  const poly = go.worldPoly();
+  if (poly) return { box: polyBounds(poly), poly, isTrigger: true };
+  if (go.rot === 0 && (!go.parent || go.parent.worldRot === 0)) {
+    // the common case: an upright box (no quad to build)
+    const box = go.worldBox();
+    return box ? { box, poly: null, isTrigger: !!go.box?.isTrigger } : null;
+  }
+  const s = go.worldShape();
+  if (!s) return null;
+  return { box: s.box, poly: s.poly ?? null, isTrigger: !!go.box?.isTrigger };
+}
+
+/** The Rigidbody2D a collider belongs to: its own object's, else the closest ancestor's. */
+function rigidbodyOf(go: GO): GO | null {
+  for (let g: GO | null = go; g; g = g.parent) if (g.body) return g;
+  return null;
 }
 
 export function loadFsm(url: string): Promise<FsmData> {

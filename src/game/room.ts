@@ -26,7 +26,7 @@ class Dummy implements Enemy {
         this.flash.play("flashInfected");
         const p = this.position();
         if (h.attackType === 0) fight.fx.nailImpact((h.source.x + p.x) / 2, (h.source.y + p.y) / 2, dir);
-        fight.sfx("enemy_damage");
+        fight.sfx("enemy_damage", 1, 1, { x: p.x, y: p.y, z: 0 });
       },
     });
   }

@@ -19,6 +19,13 @@ is git-ignored and never distributed, so anyone running this extracts it from th
   - Battle gates and camera locks.
   - Her full AI, the corpse sequence, the burster and the seven babies.
   - Victory when the battle's enemy count reaches 0, as in the game.
+- **False Knight**, in his Crossroads_10 arena (the room merged with the additive Crossroads_10_boss scene):
+  - The drop through the ceiling, jumps, jump attacks, mace slams with shockwaves, the stun roll and the exposed
+    head, the three rages with falling barrels (which the nail can send back into him), the cracking and breaking
+    floor, the final head phase in the lower room and the death sequence.
+  - Per-frame tk2d hitboxes for the armour and the mace, the armour platform while he is stunned, the five gates,
+    the camera locks, and the breakable west wall with the escape (when the Knight has no spells).
+  - Music: the Crossroads drone before the fight, Boss Battle 1, silence after the floor breaks, the Boss Defeat sting.
 - **Training Room:** a sandbox with dummies to pogo, a wall-jump shaft and a spiky dummy.
 - **Interface:** Hollow Knight–style menus (Trajan Pro and Perpetua fonts, fleurs, cursor, logo).
   - Equipment screen: abilities, spells, nail level, masks, vessels, notches, charms.
@@ -44,16 +51,28 @@ python export_tk2d.py sharedassets32.assets 765 ../public/extracted/enemies/gian
 python export_tk2d.py sharedassets40.assets 208 ../public/extracted/enemies/fly
 python export_tk2d.py sharedassets9.assets 197 ../public/extracted/props/gates
 python export_scene.py level40 --out ../public/extracted/scenes/Crossroads_04       # room art + collision
+python export_scene.py level46 --out ../public/extracted/scenes/Crossroads_10       # False Knight room
+python export_scene.py level48 --out ../public/extracted/scenes/Crossroads_10_boss  # its additive boss scene
+python export_tk2d.py sharedassets47.assets 9 ../public/extracted/enemies/false_knight
+python export_tk2d_colliders.py sharedassets47.assets 9 ../public/extracted/enemies/false_knight/colliders.json
+python export_particles.py                                                         # ParticleSystems + debris prefabs → ../public/extracted/particles
+python export_tk2d.py sharedassets32.assets 745 ../public/extracted/enemies/false_knight/shockwave --clips "Shockwave Spurt"
+# FK props (barrel, floor, wall, staff, stun effect): export_sprites.py --out ../public/extracted/enemies/false_knight/props
+#   with the specs listed as "source" in that folder's sprites.json
 python export_ui.py                                                                # fonts, HUD, menus, icons, text
 python make_icon_map.py
+python export_area_title.py                                                        # boss title card (layout, SDF font atlas)
 # audio: see export_audio.py / collect_audio_refs.py (Knight → audio/knight, Gruz room → audio/gruz)
-# FSMs:  see dump_fsm.py; the Gruz fight's dumps are copied into ../public/extracted/fsm/gruz/
+python export_audio.py export sharedassets0.assets ui_button_confirm ui_change_selection ui_option_click resources.assets:1182 --out ../public/extracted/audio/ui --manifest   # menu sounds
+# FSMs:  see dump_fsm.py; the Gruz fight's dumps are copied into ../public/extracted/fsm/gruz/, False Knight's into
+#        ../public/extracted/fsm/false_knight/ (reference/false_knight_notes.md lists the objects)
 cd ..
 
 npm run dev           # http://localhost:5173
 npm test              # Knight movement/damage checks (headless)
 npm run test:spells   # spell/focus checks (needs the dev server running)
 npm run test:gruz     # full Gruz Mother fight, headless (needs the dev server running)
+npm run test:fk       # full False Knight fight (stuns, rages, floor break, death, escape), headless (dev server)
 npx tsx tools/death-test.ts   # Knight death sequence timing (needs the dev server running)
 ```
 
@@ -120,9 +139,11 @@ tools/        extraction (UnityPy), FSM decoder/printer, headless tests, screens
 - Charms: Defender's Crest, Flukenest, Thorns of Agony, Spore Shroom, Glowing Womb, Nailmaster's Glory, Shape of
   Unn (partial), Hiveblood, Dream Wielder, Grubberfly's Elegy, Kingsoul, Dreamshield, Weaversong, Carefree Melody.
 - Nail arts, Crystal Heart, dream nail.
-- Particle systems (blood, rocks, dust, steam) are procedural stand-ins, not the game's particle art.
-- Physics is a custom swept-AABB solver, not Box2D. Positions, speeds and timings match the game, but contact
-  resolution in corner cases (several bodies pushing on each other) can differ slightly.
+- Physics: the Knight and upright bodies use a swept-AABB solver; rotating bodies (corpses, staff, rubble) use a Box2D
+  port (src/engine/rigid.ts). Contacts between several moving bodies at once can still differ slightly from Box2D.
+- Particles: a few Shuriken features no system in these fights uses (noise, trails, lights) are not simulated.
+- Audio: FMOD's exact stereo pan law and the mixer effects (reverb, the "Damaged" duck) are approximated / omitted
+  (see reference/audio_spatial_notes.md).
 - The HUD low-health vignette and the geo counter.
-- The Godhome (Hall of Gods) version of the fight.
-- The boss-title card is drawn with the game's fonts, not its animated title prefab.
+- The Godhome (Hall of Gods) versions of the fights.
+- False Knight: the broken wall's roof jump-cancel and spell hits on the breakable wall are not simulated.

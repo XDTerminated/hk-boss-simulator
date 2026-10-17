@@ -44,6 +44,12 @@ export class FramePipeline {
     if (look?.blurPlane) this.blur = new LightBlur();
   }
 
+  /** Release the post-processing WebGL contexts (leaving a fight). */
+  dispose() {
+    this.post.dispose();
+    this.blur?.dispose();
+  }
+
   /** Size the offscreen world canvas to the camera viewport and point the view at it. */
   begin(out: CanvasRenderingContext2D, view: View): Viewport {
     const vp = cameraViewport(out.canvas.width, out.canvas.height);
@@ -62,8 +68,8 @@ export class FramePipeline {
   background(view: View, far: Drawable[], clearColor: string) {
     const plane = this.look?.blurPlane;
     if (!plane) return;
-    const h = BLUR_RT_HEIGHT, w = Math.max(1, Math.round(h * (view.width / view.height)));
-    const key = [view.x + view.shakeX, view.y + view.shakeY, w, view.fovMult, far.length].map((v) => v.toFixed(4)).join();
+    const h = BLUR_RT_HEIGHT, w = Math.max(1, Math.round(h * (view.width / Math.max(1, view.height))));
+    const key = `${(view.x + view.shakeX).toFixed(4)},${(view.y + view.shakeY).toFixed(4)},${w.toFixed(4)},${view.fovMult.toFixed(4)},${far.length.toFixed(4)}`;
     if (key !== this.bgKey) {
       this.bgKey = key;
       if (this.bg.width !== w || this.bg.height !== h) {

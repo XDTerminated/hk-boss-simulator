@@ -587,7 +587,7 @@ def main():
                                      "clips": [c["name"] for c in lib["clips"]],
                                      "playAutomatically": an["playAutomatically"]}
             markers["battleGates"].append(e)
-        if name in ("Giant Fly", "Giant Buzzer", "Big Fly"):
+        if name in ("Giant Fly", "Giant Buzzer", "Big Fly", "False Knight New"):
             e = go_info(go_pid)
             e["box"] = box_of(go_pid)
             ts = mb_data(go_pid, "tk2dSprite")

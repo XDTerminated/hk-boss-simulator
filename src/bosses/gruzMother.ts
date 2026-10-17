@@ -11,6 +11,9 @@ import { Scene } from "../render/scene";
 import type { BossEntry } from "./registry";
 import { sceneCamera } from "./sceneArena";
 import { Effects } from "../render/effects";
+import type { ParticleLib } from "../render/particles";
+import { audioHost } from "../fsm/host";
+import { FLY, GIANT_FLY, GIANT_FLY_SNORE } from "../engine/audioSources";
 
 const SCENE = "/extracted/scenes/Crossroads_04";
 const FSM = "/extracted/fsm/gruz";
@@ -29,7 +32,15 @@ interface Assets {
   fly: SpriteLibrary;
   gates: SpriteLibrary;
   fsm: Record<string, FsmData>;
+  /** The room's and the fight's ParticleSystems (tools/export_particles.py). */
+  particles: ParticleLib | null;
 }
+
+/** Particle prefabs this fight spawns (besides the room's own systems and the debris / blood prefabs). */
+const PARTICLE_PREFABS = [
+  "Corpse Big Fly Burster", "Corpse Fly", "Death Puff Large", "Death Puff Boss", "Death Explode Boss", "Death Puff Med",
+  "Dust Impact Med", "Dust Land Med", "Hit Puff Med",
+];
 
 export const gruzMotherEntry: BossEntry = {
   id: "gruz_mother",
@@ -38,16 +49,17 @@ export const gruzMotherEntry: BossEntry = {
   description: "Asleep in the old throne room. Strike her to wake her — charges, ceiling slams, and a bellyful of young.",
   portrait: "/extracted/ui/icons/journal/gruz_mother_portrait.png",
   async build(ctx) {
-    const [scene, gruz, fly, gates, fsmList] = await Promise.all([
+    const [scene, gruz, fly, gates, fsmList, particles] = await Promise.all([
       Scene.load(SCENE, { skipSprite: (p) => p.includes("Battle Gate") }),
       SpriteLibrary.load("/extracted/enemies/giant_fly"),
       SpriteLibrary.load("/extracted/enemies/fly"),
       SpriteLibrary.load("/extracted/props/gates"),
       Promise.all(FSM_FILES.map((f) => loadFsm(`${FSM}/${encodeURIComponent(f)}.json`))),
+      Effects.loadParticles(["level40", ...PARTICLE_PREFABS]),
     ]);
     void ctx.audio?.loadBank("/extracted/audio/gruz", "gruz");
     const fsm = Object.fromEntries(FSM_FILES.map((f, i) => [f, fsmList[i]]));
-    return buildArena({ scene, gruz, fly, gates, fsm });
+    return buildArena({ scene, gruz, fly, gates, fsm, particles });
   },
 };
 
@@ -68,7 +80,7 @@ function buildArena(a: Assets): Arena {
     scenery: () => effects?.drawables() ?? [],
     cameraTarget: camera,
     start(fight: Fight) {
-      effects = new Effects(fight);
+      effects = new Effects(fight, a.particles);
       fw = buildWorld(fight, a, effects);
       fight.enemies.push(fw);
       fight.audio?.playMusic("S19 Crossroads Main", 0.8, 1.5);
@@ -76,7 +88,8 @@ function buildArena(a: Assets): Arena {
     update(fight, dt) {
       effects?.update(dt);
       // Battle Control "End" broadcasts BG OPEN once every enemy is dead
-      if (fw && !fight.ended && fw.graph.findByName("Battle Scene")?.fsm("Battle Control")?.stateName === "End") fight.end("victory");
+      // (a Knight who is already dead doesn't win; his death sequence ends the fight)
+      if (fw && !fight.ended && !fight.hero.cState.dead && fw.graph.findByName("Battle Scene")?.fsm("Battle Control")?.stateName === "End") fight.end("victory");
     },
   };
 }
@@ -86,27 +99,22 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   let w!: FsmWorld;
   const music: Record<string, string> = { EnemyBattle: "S18 Enemy Battle-02 LOOP", Crossroads: "S19 Crossroads Main" };
   w = new FsmWorld(fight, world, {
-    playClip: (clip, volume, pitch) => fight.audio?.play(clip, { volume, pitch }),
-    playSource: (go) => {
-      go.audioHandle?.stop();
-      go.audioHandle = go.audioClip ? fight.audio?.play(go.audioClip, { volume: go.audioVolume, loop: go.audioLoop }) ?? null : null;
-    },
-    stopSource: (go) => {
-      go.audioHandle?.stop();
-      go.audioHandle = null;
-    },
+    ...audioHost(fight.audio),
     applyMusicCue: (cue) => music[cue] && fight.audio?.playMusic(music[cue], 0.9, 0.2),
     audioSnapshot: (name, t) => {
       if (name === "Silent") fight.audio?.stopMusic(Math.max(0.1, t));
     },
-    spawn: (prefab, pos, rot, z) => spawnPrefab(prefab, pos, rot, z ?? 0),
-    spawnParticles: (kind, pos, n, s0, s1, a0, a1, ov) => fx.particles(kind, pos, n, s0, s1, a0, a1, ov ?? 0),
+    spawn: (prefab, pos, rot, z, euler) => spawnPrefab(prefab, pos, rot, z ?? 0, euler),
+    spawnParticles: (kind, pos, n, s0, s1, a0, a1) => fx.spawnRandom(kind, pos, n, s0, s1, a0, a1),
     cameraEvent: (name) => fx.cameraEvent(name),
     cameraVar: (name, value) => fx.cameraVar(name, value),
     areaTitle: (ev) => fx.bossTitle(ev),
     isBossScene: false,
   });
   const g = w.graph;
+  fx.bind(g);
+  // the room's own running ParticleSystems (charm shop steam and smoke, bench motes, foreground swarms)
+  fx.sceneSystems("level40", (p) => p.startsWith("_Enemies") || p.startsWith("_Props/Battle Gate"));
   w.cameraGO.nativeEvents.push((n) => fx.cameraEvent(n));
   w.cameraGO.nativeVarSetters.push((_f, v, val) => fx.cameraVar(v, val));
   const areaTitle = g.create("Area Title");
@@ -128,11 +136,16 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     gate.ly = m.pos[1];
     gate.setAnimation(a.gates, "BG Opened");
     gate.terrainCollider = a.scene.named.get(m.name) ?? null;
-    const slam = g.create("Slam Effect", gate);
+    // Close Effect (layer 25): local (0, -0.47) scale 1.5, MeshRenderer disabled, "BG Effect" plays automatically;
+    // the gate FSM's "Slam Effect" variable points at it
+    const slam = g.create("Close Effect", gate);
+    slam.ly = -0.47;
+    slam.sx = slam.sy = 1.5;
     slam.setAnimation(a.gates, "BG Effect");
     slam.meshVisible = false;
-    g.create("Dust", gate);
-    g.create("Raise Dust", gate);
+    // gate ParticleSystems (BG Control plays them when the gate shuts / opens)
+    fx.attach(g.create("Dust", gate), "level40", `_Props/${m.name}/Dust`, true);
+    fx.attach(g.create("Raise Dust", gate), "level40", `_Props/${m.name}/Raise Dust`, true);
     w.addFsm(gate, a.fsm[`${m.name}__BG Control`]);
   }
 
@@ -147,9 +160,16 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   // the scene's AudioSource (loop) starts with no clip: "Buzz"/"Super End" assign big_fly_flying, "Charge" the charge loop
   gruz.audioClip = null;
   gruz.audioLoop = true;
+  gruz.audioSpec = GIANT_FLY;
   const snore = g.create("Snore", gruz);
+  // AudioSource big_fly_snore_loop, loop, PlayOnAwake; Big Fly Control destroys Snore when she wakes
+  snore.audioSpec = GIANT_FLY_SNORE;
+  snore.audioClip = "big_fly_snore_loop";
+  snore.audioLoop = true;
   snore.lx = -2.21;
   snore.ly = -1.39;
+  // its ParticleSystem (the snore bubbles; Snore Control sets the emission rate)
+  fx.attach(snore, "level40", "_Enemies/Giant Fly/Snore");
   const damager = g.create("Hero Damager", gruz);
   damager.layer = Layer.ENEMIES;
   damager.activeSelf = false;
@@ -165,7 +185,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   ];
   const gruzHealth = w.addHealth(gruz, 90, {
     enemyType: 5,
-    onHit: (_h, dir) => fx.infectedHit({ x: gruz.x, y: gruz.y - 0.5 }, dir),
+    onHit: (_h, dir) => fx.infectedHit({ x: gruz.x, y: gruz.y - 0.5 }, dir, { x: gruz.x, y: gruz.y }, gruz.z),
     onDeath: (dir, type) => killGruz(gruz, dir, type),
   });
   // prefab HealthManager: starts invincible (until Battle Range / Wake), no clang/recoil on blocked hits
@@ -174,6 +194,13 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   w.addFsm(gruz, a.fsm["Giant Fly__Big Fly Control"]);
   w.addFsm(gruz, a.fsm["Giant Fly__bouncer_control"]);
   w.addFsm(snore, a.fsm["Snore__Snore Control"]);
+  // PlayOnAwake (started as soon as the clip has decoded; GO.destroy stops it)
+  let snoring = false;
+  snore.onUpdate = () => {
+    if (snoring || !fight.audio?.has("big_fly_snore_loop")) return;
+    snoring = true;
+    w.graph.host.playSource(snore);
+  };
   w.addFsm(range, a.fsm["Battle Range__FSM"]);
 
   // ---- Fly Spawn: 7 baby gruzzers parked below the room until the burster moves them
@@ -186,6 +213,18 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   ];
   for (const [name, ox, oy] of flyOffsets) {
     const f = g.create(name, flySpawn);
+    // AudioSource fly_flying (sharedassets33 #22), loop, PlayOnAwake, volume 0.8 (FLY): the parked flies are far
+    // below the room, so positional rolloff keeps them silent until the burster brings them up
+    f.audioSpec = FLY;
+    f.audioVolume = FLY.volume;
+    f.audioClip = "fly_flying";
+    f.audioLoop = true;
+    let buzzing = false;
+    f.onUpdate = () => {
+      if (buzzing || !fight.audio?.has("fly_flying")) return;
+      buzzing = true;
+      w.graph.host.playSource(f);
+    };
     f.layer = Layer.ENEMIES;
     f.lz = 0.01;
     f.setAnimation(a.fly, "Fly");
@@ -196,7 +235,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     f.damageHero = { amount: 1, hazardType: 1, shadowDashHazard: false };
     f.recoil = { speedBase: 15, duration: 0.15, state: 0, dir: 0, speed: 0, time: 0, sweeping: false };
     f.battleScene = battle;
-    w.addHealth(f, 8, { enemyType: 0, onDeath: (dir) => killFly(f, dir), onHit: (_h, dir) => fx.infectedHit({ x: f.x, y: f.y }, dir) });
+    w.addHealth(f, 8, { enemyType: 0, onDeath: (dir) => killFly(f, dir), onHit: (_h, dir) => fx.infectedHit({ x: f.x, y: f.y }, dir, { x: f.x, y: f.y }, f.z) });
     w.addFsm(f, a.fsm[`${name}__Bouncer Control`]);
   }
 
@@ -209,7 +248,8 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     // 20-25, FreezeMoment(1). Its enemyDeathSwordClip / enemyDamageClip are empty, so the death itself is silent.
     fx.cameraEvent("AverageShake");
     fight.fx.wave(go.x, go.y); // the x2 spawn scale is overwritten by WaveEffectControl.Update before it renders
-    fx.particles("blood", { x: go.x, y: go.y }, 75 + Math.floor(Math.random() * 6), 20, 25, 0, 360);
+    fx.spawn("Death Puff Large", { x: go.x, y: go.y }, 0, go.z);
+    fx.spawnBlood({ x: go.x, y: go.y }, 75, 80, 20, 25, 0, 360, go.z);
     fight.freezeMomentType(1);
     const corpse = g.create("Corpse Big Fly 1");
     corpse.layer = 26;
@@ -238,6 +278,8 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     corpse.addBody(world, { offset: { x: 0.0078125, y: 0.0078125 }, size: { x: 0.765625, y: 0.984375 }, isTrigger: false }, 0.7);
     corpse.setPosition(go.x, go.y);
     corpse.bounceFactor = 0.7; // ObjectBounce
+    // Corpse Steam (playOnAwake ParticleSystem; the corpse's other systems only play for other death types)
+    fx.attach(g.create("Corpse Steam", corpse), "Corpse Fly", "Corpse Steam", true);
     const card = dir === null ? -1 : cardinalDirection(dir);
     let ang = 90, speed = 20;
     if (card === 0) {
@@ -253,9 +295,10 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     }
     if (dir === null) speed = 0;
     corpse.setVelocity(Math.cos((ang * Math.PI) / 180) * speed, Math.sin((ang * Math.PI) / 180) * speed);
-    // SpinSelfSimple (spinFactor 15) 0.01 s after spawn: AddTorque(-vx * 15) on a 0.77 x 0.98 box of mass 1
-    const inertia = (0.765625 ** 2 + 0.984375 ** 2) / 12;
-    let spin = 0, spinDelay = 0.01;
+    // Rigidbody2D with free rotation (Corpse Fly #91: constraints 0, angular drag 0.05, no material): the box
+    // tumbles against the terrain. SpinSelfSimple (spinFactor 15) 0.01 s after spawn: AddTorque(-vx * 15), Force mode
+    corpse.enableRotation();
+    let spinDelay = 0.01;
     // Corpse (breaker, smashBounces 3): every frame with a ground contact counts a bounce; the 3rd smashes it
     let state: "air" | "dying" = "air", bounces = 0, bouncedThisFrame = false;
     const onContact = (c: { normal: Vec2 }) => {
@@ -264,7 +307,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
       bouncedThisFrame = true;
       if (bounces >= 3) {
         // Smash: blood 6-8 at 10-20 between 75 and 105 degrees, "Death Land", stop
-        fx.particles("blood", { x: corpse.x, y: corpse.y }, 6 + Math.floor(Math.random() * 3), 10, 20, 75, 105);
+        fx.spawnBlood({ x: corpse.x, y: corpse.y }, 6, 8, 10, 20, 75, 105, corpse.z);
         corpse.anim?.play("Death Land");
         corpse.setVelocity(0, 0);
         state = "dying";
@@ -274,27 +317,28 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     corpse.onCollisionStay.add(onContact);
     corpse.onUpdate = (dt) => {
       bouncedThisFrame = false;
-      if (spinDelay > 0 && (spinDelay -= dt) <= 0) spin = ((-(corpse.body?.vx ?? 0) * 15 * 0.02) / inertia) * (180 / Math.PI);
-      spin *= 1 / (1 + 0.02 * 0.05 * 60 * dt); // angular damping 0.05
-      corpse.rot += spin * dt;
+      if (spinDelay > 0 && (spinDelay -= dt) <= 0 && corpse.body?.rigid) {
+        corpse.angularVelocity += ((-corpse.body.vx * 15 * 0.02) / corpse.body.rigid.I) * (180 / Math.PI);
+      }
       if (state === "dying" && !corpse.anim?.playing) corpse.destroy();
       else if (state === "air" && corpse.y < -10) corpse.destroy();
     };
 
     // EmitInfectedEffects: death sword + damage sounds (pitch 0.75-1.25), corpse flash, Death Wave Infected,
     // 8-10 blood at 15-20, Death Puff Med, EnemyKillShake; then FreezeMoment(1)
-    fight.sfx("enemy_death_sword", 1, rnd(0.75, 1.25));
-    fight.sfx("enemy_damage", 1, rnd(0.75, 1.25));
+    const at = { x: go.x, y: go.y, z: go.z }; // AudioEvent.SpawnAndPlayOneShot(Audio Player Actor, transform.position)
+    fight.sfx("enemy_death_sword", 1, rnd(0.75, 1.25), at);
+    fight.sfx("enemy_damage", 1, rnd(0.75, 1.25), at);
     corpse.flash.play("flashInfected");
     fight.fx.wave(go.x, go.y); // spawn scale 1.25 is overwritten by WaveEffectControl.Update
-    fx.particles("blood", { x: go.x, y: go.y }, 8 + Math.floor(Math.random() * 3), 15, 20, 0, 360);
-    fx.spawn("Death Puff Med", { x: go.x, y: go.y }, 0, 0);
+    fx.spawnBlood({ x: go.x, y: go.y }, 8, 10, 15, 20, 0, 360, go.z);
+    fx.spawn("Death Puff Med", { x: go.x, y: go.y }, 0, go.z);
     fx.cameraEvent("EnemyKillShake");
     fight.freezeMomentType(1);
     go.destroy();
   }
 
-  function spawnPrefab(prefab: string, pos: Vec2, rot: number, z: number): GO | null {
+  function spawnPrefab(prefab: string, pos: Vec2, rot: number, z: number, euler?: number[]): GO | null {
     if (prefab === "Corpse Big Fly Burster") {
       const bu = g.create("Corpse Big Fly Burster");
       bu.layer = 26;
@@ -305,15 +349,17 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
       bu.setPosition(pos.x, pos.y);
       bu.body!.friction = 0.2; // collider material "Geo Small"
       bu.bounceFactor = 0.5;
-      const steam = g.create("Corpse Steam", bu);
-      steam.particles = fx.steam(steam);
+      // Corpse Steam (looping, playOnAwake; burster "Stop Emit" turns its emission off) and Burst Effects (inactive
+      // until "Spawn": Pt Gas + Pt Plume play on awake)
+      fx.attach(g.create("Corpse Steam", bu), "Corpse Big Fly Burster", "Corpse Steam", true);
       const burst = g.create("Burst Effects", bu);
       burst.activeSelf = false;
+      fx.attach(g.create("Pt Gas", burst), "Corpse Big Fly Burster", "Burst Effects/Pt Gas", true);
+      fx.attach(g.create("Pt Plume", burst), "Corpse Big Fly Burster", "Burst Effects/Pt Plume", true);
       w.addFsm(bu, a.fsm["Corpse Big Fly Burster__burster"]);
       return bu;
     }
-    fx.spawn(prefab, pos, rot, z);
-    return null;
+    return fx.spawn(prefab, pos, rot, z, euler);
   }
 
   return w;

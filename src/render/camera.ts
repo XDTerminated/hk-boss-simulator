@@ -69,6 +69,8 @@ interface Lock {
   preventLookDown: boolean;
   maxPriority: boolean;
   inside: boolean;
+  /** The lock area's GameObject is inactive (no trigger messages). */
+  disabled: boolean;
 }
 
 enum TargetMode { FOLLOW_HERO, LOCK_ZONE, FREE }
@@ -339,6 +341,7 @@ class CameraController {
         cameraXMin: v("cameraXMin", SCENE_X_MIN), cameraXMax: v("cameraXMax", this.xLimit),
         cameraYMin: v("cameraYMin", SCENE_Y_MIN), cameraYMax: v("cameraYMax", this.yLimit),
         preventLookUp: !!p.preventLookUp, preventLookDown: !!p.preventLookDown, maxPriority: !!p.maxPriority, inside: false,
+        disabled: false,
       };
     }).filter((l) => !(l.cameraXMin === 0 && l.cameraXMax === 0 && l.cameraYMin === 0 && l.cameraYMax === 0));
   }
@@ -361,6 +364,7 @@ class CameraController {
   triggers(h: HeroCamState) {
     const b = h.bounds;
     for (const l of this.locks) {
+      if (l.disabled) continue;
       const r = l.area.box;
       const over = b.x0 < r.x1 && b.x1 > r.x0 && b.y0 < r.y1 && b.y1 > r.y0;
       const t = this.camTarget;
@@ -404,6 +408,18 @@ class CameraController {
       this.y = p.y;
     } else {
       t.enterLockZone(this.xLockMin, this.xLockMax, this.yLockMin, this.yLockMax, h);
+    }
+  }
+
+  /** CameraLockArea.OnDisable → ReleaseLock; re-enabled areas lock again on their next trigger contact. */
+  setLockEnabled(name: string, enabled: boolean, h: HeroCamState) {
+    for (const l of this.locks) {
+      if (l.area.name !== name || l.disabled === !enabled) continue;
+      l.disabled = !enabled;
+      if (!enabled) {
+        l.inside = false;
+        this.releaseLock(l, h);
+      }
     }
   }
 
@@ -508,6 +524,7 @@ export class GameCamera {
 
   /** Scene start: lock triggers (instant while startLockedTimer > 0) then DoPositionToHero. */
   init(h: HeroCamState) {
+    this.lastHero = h;
     const t = this.ctrl.camTarget;
     t.x = h.x;
     t.y = h.y;
@@ -517,8 +534,17 @@ export class GameCamera {
     this.ctrl.positionToHero(h);
   }
 
+  private lastHero: HeroCamState | null = null;
+
+  /** A CameraLockArea's GameObject activated/deactivated/destroyed (Battle Control swapping locks). */
+  setLockEnabled(name: string, enabled: boolean) {
+    if (this.lastHero) this.ctrl.setLockEnabled(name, enabled, this.lastHero);
+    else for (const l of this.ctrl.locks) if (l.area.name === name) l.disabled = !enabled;
+  }
+
   /** Physics trigger callbacks + CameraTarget.Update (scaled deltaTime). */
   update(dt: number, h: HeroCamState) {
+    this.lastHero = h;
     this.ctrl.triggers(h);
     this.ctrl.camTarget.update(dt, h);
   }

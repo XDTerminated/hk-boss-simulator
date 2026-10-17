@@ -34,6 +34,11 @@ export interface SceneData {
 export class Scene {
   readonly world = new World();
   readonly drawables: Drawable[] = [];
+  private get pages() {
+    let p = pageCaches.get(this.data);
+    if (!p) pageCaches.set(this.data, (p = sheetPages(this.data, this.sheets)));
+    return p;
+  }
   private get tintCache() {
     let c = tintCaches.get(this.data);
     if (!c) tintCaches.set(this.data, (c = new Map()));
@@ -41,6 +46,10 @@ export class Scene {
   }
   /** Colliders by GameObject name (e.g. battle gates). */
   readonly named = new Map<string, Collider>();
+  /** Every collider by its GameObject's scene path (objects with several boxes, e.g. "Battle Scene/FK Floor/Floor"). */
+  readonly byPath = new Map<string, Collider[]>();
+  /** Scenes merged in with absorb() (additive scenes share world coordinates). */
+  readonly merged: Scene[] = [];
 
   private constructor(readonly data: SceneData, private sheets: HTMLImageElement[], opts: SceneOptions) {
     this.buildColliders(opts);
@@ -62,7 +71,27 @@ export class Scene {
       sceneCache.set(base, p);
     }
     const { data, sheets } = await p;
-    return new Scene(data, sheets, opts);
+    const scene = new Scene(data, sheets, opts);
+    await scene.prewarm();
+    return scene;
+  }
+
+  /**
+   * Canvas2D records draws and rasterizes them when the canvas is first used: a band or tint bake first drawn
+   * mid-fight would be rasterized then (decoding and uploading the sheet it was copied from if that is no longer
+   * cached). Snapshotting each canvas now does that work while loading.
+   */
+  private async prewarm() {
+    if (HEADLESS || typeof createImageBitmap === "undefined") return;
+    const todo = new Set<HTMLCanvasElement>();
+    for (const pg of this.pages) if (pg && !warmed.has(pg.cv)) todo.add(pg.cv);
+    for (const cv of this.tintCache.values()) if (!warmed.has(cv)) todo.add(cv);
+    await Promise.all([...todo].map(async (cv) => {
+      warmed.add(cv);
+      try {
+        (await createImageBitmap(cv)).close();
+      } catch { /* not fatal: it rasterizes on first draw instead */ }
+    }));
   }
 
   private buildColliders(opts: SceneOptions) {
@@ -72,6 +101,9 @@ export class Scene {
       const add = (box: Box) => {
         const col: Collider = { name: c.name, box, layer: c.layer === Layer.TERRAIN ? Layer.TERRAIN : c.layer, tags: tags.size ? tags : undefined, friction: c.friction ?? 0 };
         this.world.add(col);
+        let list = this.byPath.get(c.path);
+        if (!list) this.byPath.set(c.path, (list = []));
+        list.push(col);
         return col;
       };
       if (c.type === "EdgeCollider2D" && c.points) {
@@ -79,6 +111,21 @@ export class Scene {
         for (let i = 0; i + 1 < c.points.length; i++) {
           const [ax, ay] = c.points[i], [bx, by] = c.points[i + 1];
           add({ x0: Math.min(ax, bx), y0: Math.min(ay, by), x1: Math.max(ax, bx), y1: Math.max(ay, by) });
+        }
+      } else if (c.type === "PolygonCollider2D" && c.paths) {
+        // PolygonCollider2D outline (roof arches, wedges): axis-aligned edges become one box, slanted edges a chain
+        // of short boxes (≤ 0.25 units), so the surface is followed within a fraction of a unit
+        for (const path of c.paths) {
+          for (let i = 0; i < path.length; i++) {
+            const [ax, ay] = path[i], [bx, by] = path[(i + 1) % path.length];
+            const axis = Math.abs(ax - bx) < 1e-4 || Math.abs(ay - by) < 1e-4;
+            const n = axis ? 1 : Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 0.25));
+            for (let k = 0; k < n; k++) {
+              const x0 = ax + ((bx - ax) * k) / n, y0 = ay + ((by - ay) * k) / n;
+              const x1 = ax + ((bx - ax) * (k + 1)) / n, y1 = ay + ((by - ay) * (k + 1)) / n;
+              add({ x0: Math.min(x0, x1), y0: Math.min(y0, y1), x1: Math.max(x0, x1), y1: Math.max(y0, y1) });
+            }
+          }
         }
       } else if (c.rect) {
         const [x, y, w, hh] = c.rect;
@@ -112,6 +159,9 @@ export class Scene {
       const bx0 = Math.min(...corners.map((c) => c[0])), bx1 = Math.max(...corners.map((c) => c[0]));
       const by0 = Math.min(...corners.map((c) => c[1])), by1 = Math.max(...corners.map((c) => c[1]));
       const sheet = this.sheets[fr.s];
+      // where the frame is drawn from: the sheet, or the band of it that holds the frame (see sheetPages)
+      const page = HEADLESS ? null : this.pages[s.f];
+      const src: CanvasImageSource = page?.cv ?? sheet, sx = fr.x, sy = fr.y - (page?.y ?? 0);
       const needsTint = color[0] < 0.999 || color[1] < 0.999 || color[2] < 0.999;
       let tinted: HTMLCanvasElement | null = null;
       if (!HEADLESS && needsTint) {
@@ -146,7 +196,7 @@ export class Scene {
           if (blend !== "source-over") ctx.globalCompositeOperation = blend;
           if (tiles) ctx.imageSmoothingEnabled = false;
           if (tinted) ctx.drawImage(tinted, 0, 0);
-          else ctx.drawImage(sheet, fr.x, fr.y, fr.w, fr.h, 0, 0, fr.w, fr.h);
+          else ctx.drawImage(src, sx, sy, fr.w, fr.h, 0, 0, fr.w, fr.h);
           if (alpha !== 1) ctx.globalAlpha = 1;
           if (blend !== "source-over") ctx.globalCompositeOperation = "source-over";
           if (tiles) ctx.imageSmoothingEnabled = true;
@@ -155,11 +205,24 @@ export class Scene {
     }
   }
 
-  cameraLocks() {
-    return (this.data.markers.cameraLocks ?? []).map((c) => {
+  cameraLocks(): { name: string; box: Box; params: Record<string, number> }[] {
+    const own = (this.data.markers.cameraLocks ?? []).map((c) => {
       const [x, y, w, hh] = c.box.rect;
       return { name: c.name, box: { x0: x, y0: y, x1: x + w, y1: y + hh }, params: c.params };
     });
+    return [...own, ...this.merged.flatMap((m) => m.cameraLocks())];
+  }
+
+  /**
+   * Merge an additively loaded scene (Crossroads_10_boss over Crossroads_10): same world coordinates, so its
+   * colliders join this world, its sprites join the static scenery and its camera locks join cameraLocks().
+   */
+  absorb(other: Scene) {
+    for (const c of other.world.colliders) this.world.add(c);
+    for (const [k, v] of other.named) if (!this.named.has(k)) this.named.set(k, v);
+    for (const [k, v] of other.byPath) this.byPath.set(k, [...(this.byPath.get(k) ?? []), ...v]);
+    this.drawables.push(...other.drawables);
+    this.merged.push(other);
   }
 }
 
@@ -172,6 +235,60 @@ export interface SceneOptions {
 const sceneCache = new Map<string, Promise<{ data: SceneData; sheets: HTMLImageElement[] }>>();
 /** Tint bakes per scene data, shared by every Scene built from it. */
 const tintCaches = new WeakMap<SceneData, Map<string, HTMLCanvasElement>>();
+
+/** Canvases already rasterized by Scene.prewarm. */
+const warmed = new WeakSet<HTMLCanvasElement>();
+
+/** Frame index → the band canvas it is drawn from, per scene data (shared by every Scene built from it). */
+const pageCaches = new WeakMap<SceneData, (Page | undefined)[]>();
+interface Page { cv: HTMLCanvasElement; y: number }
+
+/**
+ * Chrome's Canvas2D pays a flush per drawImage whose source is larger than 32 MiB (≈ 60 µs of GPU time per call
+ * instead of ≈ 13 µs, measured on Crossroads_10's 4085×2329 sheet), which made drawing the room's sprites
+ * directly cost ~4× what it should. Sheets above the limit are cut into horizontal bands (canvas copies of the
+ * sheet rows, texel for texel) with every frame, plus a margin of PAGE_MARGIN rows, wholly inside one band:
+ * bilinear sampling never reaches more than one texel past a frame's rect, so what is sampled is unchanged.
+ */
+const MAX_PAGE_TEXELS = 4096 * 1024;
+const PAGE_MARGIN = 2;
+
+function sheetPages(data: SceneData, sheets: HTMLImageElement[]): (Page | undefined)[] {
+  const out: (Page | undefined)[] = new Array(data.frames.length);
+  if (HEADLESS || typeof document === "undefined") return out;
+  sheets.forEach((img, si) => {
+    const W = img.naturalWidth, H = img.naturalHeight;
+    if (W * H * 4 <= 32 * 1024 * 1024) return;
+    const bandH = Math.max(1, Math.floor(MAX_PAGE_TEXELS / W));
+    const frames = data.frames.map((f, i) => ({ f, i })).filter((e) => e.f.s === si).sort((a, b) => a.f.y - b.f.y);
+    interface Band { y: number; h: number; frames: number[] }
+    let band: Band | null = null;
+    const bands: Band[] = [];
+    for (const { f, i } of frames) {
+      const y0 = Math.max(0, f.y - PAGE_MARGIN), y1 = Math.min(H, f.y + f.h + PAGE_MARGIN);
+      if (!band || y0 < band.y || y1 > band.y + band.h) {
+        band = { y: y0, h: Math.min(H - y0, Math.max(bandH, y1 - y0)), frames: [] };
+        bands.push(band);
+      }
+      band.frames.push(i);
+    }
+    for (const b of bands) {
+      const cv = document.createElement("canvas");
+      cv.width = W;
+      cv.height = b.h;
+      const fill = () => {
+        const x = cv.getContext("2d")!;
+        x.imageSmoothingEnabled = false;
+        x.drawImage(img, 0, b.y, W, b.h, 0, 0, W, b.h);
+      };
+      fill();
+      cv.addEventListener("contextrestored", fill);
+      const page = { cv, y: b.y };
+      for (const i of b.frames) out[i] = page;
+    }
+  });
+  return out;
+}
 
 /** Bake a multiply tint once (static scenery). */
 function tintedFrame(sheet: HTMLImageElement, f: SceneFrame, c: number[]) {

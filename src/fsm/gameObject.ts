@@ -1,8 +1,9 @@
 // Minimal Unity GameObject model for FSM-driven entities.
-import { Body, type Box, type Collider, type ContactEvent, Layer, type Vec2, type World } from "../engine/physics";
+import { Body, type Box, type Collider, type ContactEvent, Layer, type RigidShape, type Vec2, type World } from "../engine/physics";
 import { SpriteFlash } from "../engine/spriteFlash";
 import { SpriteAnimator, type SpriteLibrary } from "../engine/tk2d";
 import type { HealthManager } from "../enemy/healthManager";
+import type { AudioSourceSpec } from "../engine/spatial";
 import type { FsmHost } from "./host";
 import type { Fsm, GlobalVars } from "./runtime";
 
@@ -12,9 +13,17 @@ export interface ParticleEmitter {
   rate: number;
   speed: number;
   burst(n: number): void;
+  /** ParticleSystem.Stop */
+  stop?(): void;
 }
 
 export interface BoxColliderDef { offset: Vec2; size: Vec2; isTrigger: boolean }
+
+/** tk2d sprite-definition collider, per library frame: a box (ColliderType.Box), null (None) or undefined (Unset). */
+export type SpriteCollider = { offset: Vec2; size: Vec2 } | null | undefined;
+
+/** A Unity Sprite drawn by a SpriteRenderer (centred on its pivot). */
+export interface StaticSprite { img: HTMLImageElement | null; w: number; h: number; ppu: number; pivot: [number, number] }
 
 let nextId = 1;
 
@@ -35,6 +44,8 @@ export class GO {
   sx = 1;
   sy = 1;
   rot = 0; // degrees, z
+  /** Euler y rotation; 180 mirrors the object (and its children) along x, like a negative x scale. */
+  ry = 0;
 
   /** Rigidbody2D (dynamic) + BoxCollider2D. */
   body: Body | null = null;
@@ -52,6 +63,42 @@ export class GO {
   readonly flash = new SpriteFlash();
   color: [number, number, number, number] = [1, 1, 1, 1];
   spriteScaleX = 1;
+  /** SpriteRenderer art (barrels, floor pieces…); drawn when there is no tk2d animator. */
+  sprite: StaticSprite | null = null;
+  /** tk2dSprite boxCollider2D driven by the shown sprite (tk2dBaseSprite.UpdateCollider), by library frame. */
+  spriteColliders: SpriteCollider[] | null = null;
+  /**
+   * Rigidbody2D angular velocity (degrees/s). With free rotation (enableRotation) the body's solver owns it and the
+   * transform rotation; actions writing either are picked up before the next physics step.
+   */
+  angularVelocity = 0;
+  /** Touching ground this physics step (a contact with an upward normal). */
+  grounded = false;
+  /** Rotational inertia for AddTorque2d on bodies whose rotation is not simulated (free bodies use their shapes'). */
+  inertia = 0;
+  /** PolygonCollider2D paths (local, unscaled) of a free-rotation body; null = its BoxCollider2D. */
+  rigidPolys: Vec2[][] | null = null;
+  /** CircleCollider2D on this object: on a child without a rigidbody it is part of the parent's body (Staff Head). */
+  circle: { offset: Vec2; r: number; friction?: number } | null = null;
+  /** go.rot / angularVelocity as last synced with the free body (to detect writes by actions). */
+  rigidRotSeen = NaN;
+  rigidAvSeen = NaN;
+  private rigidChildKey = "";
+  /** Native components by type name (Walker, AlertRange, LineOfSightDetector…) for GetComponent & co. */
+  readonly components = new Map<string, unknown>();
+  /** AudioSource.pitch */
+  audioPitch = 1;
+  /** MonoBehaviour methods reachable through SendMessage (flashArmoured, FreezeMoment…). */
+  readonly messages = new Map<string, (arg?: unknown) => void>();
+  /** An Attack-layer object the nail can strike and pogo off (Falling Barrel): listed with the hurt colliders. */
+  nailTarget = false;
+  /** Track trigger contacts for this object's collider (it has trigger handlers, possibly added later). */
+  triggerEvents = false;
+  /** ObjectPool recycle (RecycleSelf, RecycleAfter2dtkAnimation); destroys the object unless overridden. */
+  onRecycle: (() => void) | null = null;
+  /** MonoBehaviour.OnEnable / OnDisable of native components (DeactivateAfter2dtkAnimation, CameraLockArea…). */
+  onEnable: (() => void) | null = null;
+  onDisable: (() => void) | null = null;
 
   health: HealthManager | null = null;
   damageHero: { amount: number; hazardType: number; shadowDashHazard: boolean } | null = null;
@@ -65,9 +112,18 @@ export class GO {
   nativeVarSetters: ((fsm: string, variable: string, value: unknown) => void)[] = [];
   /** World terrain collider driven by SetCollider (battle gates). */
   terrainCollider: Collider | null = null;
+  /** Other physics-world colliders owned by this object (removed on destroy). */
+  worldColliders: Collider[] = [];
+  /**
+   * The object's own box is also a solid world collider (FK Terrain Block): FsmWorld keeps the collider's box on
+   * the object and enables it while the object is active and its collider enabled.
+   */
+  solidCollider: Collider | null = null;
   particles: ParticleEmitter | null = null;
 
   // AudioSource
+  /** The AudioSource's spatial settings (null: the object has no AudioSource we know of; plays 2D). */
+  audioSpec: AudioSourceSpec | null = null;
   audioClip: string | null = null;
   audioLoop = false;
   audioVolume = 1;
@@ -111,13 +167,37 @@ export class GO {
     return c;
   }
 
+  /** GameObject.SetActive: OnEnable runs when the object becomes active in the hierarchy. */
+  setActive(v: boolean) {
+    const was = this.activeInHierarchy;
+    if (was && !v) this.notifyDisable();
+    this.activeSelf = v;
+    if (!was && this.activeInHierarchy) {
+      const enable = (g: GO) => {
+        if (!g.activeSelf) return;
+        g.onEnable?.();
+        for (const c of g.children) enable(c);
+      };
+      enable(this);
+    }
+  }
+
+  private notifyDisable() {
+    const disable = (g: GO) => {
+      if (!g.activeSelf) return;
+      g.onDisable?.();
+      for (const c of g.children) disable(c);
+    };
+    disable(this);
+  }
+
   get activeInHierarchy(): boolean {
     return !this.destroyed && this.activeSelf && (!this.parent || this.parent.activeInHierarchy);
   }
 
-  /** World scale (product of the chain). */
+  /** World scale (product of the chain); a 180° y rotation mirrors x. */
   get worldScaleX(): number {
-    return this.sx * (this.parent ? this.parent.worldScaleX : 1);
+    return this.sx * (this.ry === 180 ? -1 : 1) * (this.parent ? this.parent.worldScaleX : 1);
   }
   get worldScaleY(): number {
     return this.sy * (this.parent ? this.parent.worldScaleY : 1);
@@ -126,21 +206,30 @@ export class GO {
   // Rigidbody objects live in world space (Unity moves the transform from the body).
   get x(): number {
     if (this.body) return this.body.x;
-    return this.parent ? this.parent.x + this.lx * this.parent.worldScaleX : this.lx;
+    return this.parent ? this.parent.x + this.localOffset(this.parent)[0] : this.lx;
   }
   get y(): number {
     if (this.body) return this.body.y;
-    return this.parent ? this.parent.y + this.ly * this.parent.worldScaleY : this.ly;
+    return this.parent ? this.parent.y + this.localOffset(this.parent)[1] : this.ly;
+  }
+
+  /** Local position in the parent's frame: scaled, then rotated by the parent's world rotation. */
+  private localOffset(p: GO): [number, number] {
+    const ox = this.lx * p.worldScaleX, oy = this.ly * p.worldScaleY;
+    const r = p.worldRot;
+    if (r === 0) return [ox, oy];
+    const c = Math.cos((r * Math.PI) / 180), s = Math.sin((r * Math.PI) / 180);
+    return [ox * c - oy * s, ox * s + oy * c];
   }
 
   /** Interpolated render position (Rigidbody2D interpolation). */
   renderX(alpha: number): number {
     if (this.body) return this.body.prevX + (this.body.x - this.body.prevX) * alpha;
-    return this.parent ? this.parent.renderX(alpha) + this.lx * this.parent.worldScaleX : this.lx;
+    return this.parent ? this.parent.renderX(alpha) + this.localOffset(this.parent)[0] : this.lx;
   }
   renderY(alpha: number): number {
     if (this.body) return this.body.prevY + (this.body.y - this.body.prevY) * alpha;
-    return this.parent ? this.parent.renderY(alpha) + this.ly * this.parent.worldScaleY : this.ly;
+    return this.parent ? this.parent.renderY(alpha) + this.localOffset(this.parent)[1] : this.ly;
   }
   get z(): number {
     return this.parent ? this.parent.z + this.lz : this.lz;
@@ -161,8 +250,15 @@ export class GO {
     };
     if (!this.body) moveBodies(this);
     if (this.parent && !this.body) {
-      this.lx = (x - this.parent.x) / this.parent.worldScaleX;
-      this.ly = (y - this.parent.y) / this.parent.worldScaleY;
+      // inverse of localOffset: un-rotate by the parent's rotation, then un-scale
+      let ox = x - this.parent.x, oy = y - this.parent.y;
+      const r = this.parent.worldRot;
+      if (r !== 0) {
+        const c = Math.cos((r * Math.PI) / 180), s = Math.sin((r * Math.PI) / 180);
+        [ox, oy] = [ox * c + oy * s, -ox * s + oy * c];
+      }
+      this.lx = ox / this.parent.worldScaleX;
+      this.ly = oy / this.parent.worldScaleY;
     } else {
       this.lx = x;
       this.ly = y;
@@ -190,16 +286,92 @@ export class GO {
     this.body.offset = { x: this.box.offset.x * ax, y: this.box.offset.y * ay };
     this.body.size = { x: this.box.size.x * ax, y: this.box.size.y * ay };
     this.body.scaleX = Math.sign(this.worldScaleX) || 1;
+    if (this.body.rigid) {
+      this.rigidChildKey = this.compoundKey();
+      this.body.setRigidShapes(this.bodyShapes());
+    }
+  }
+
+  /**
+   * Free the Rigidbody2D's rotation (constraints without freezeRotation): its collider (BoxCollider2D, or the given
+   * PolygonCollider2D paths) and the circle colliders of child objects become rotating shapes solved like Box2D,
+   * starting from the current transform rotation. Angular drag: Rigidbody2D.angularDamping.
+   */
+  enableRotation(opts: { polys?: Vec2[][]; angularDamping?: number } = {}) {
+    if (!this.body) return;
+    this.rigidPolys = opts.polys ?? null;
+    this.body.setRigidShapes([]);
+    this.body.rigid!.angularDamping = opts.angularDamping ?? 0.05;
+    this.syncBodyShape();
+    this.syncRigidPose();
+  }
+
+  /** Teleport the free body to the transform's rotation and angular velocity (activation, SetRotation…). */
+  syncRigidPose() {
+    const r = this.body?.rigid;
+    if (!r) return;
+    r.angle = ((this.rot + (this.parent ? this.parent.worldRot : 0)) * Math.PI) / 180;
+    r.w = (this.angularVelocity * Math.PI) / 180;
+    this.rigidRotSeen = this.rot;
+    this.rigidAvSeen = this.angularVelocity;
+    r.wake();
+  }
+
+  /** Collider geometry of the free body in body space: pivot at the origin, transform scale applied, unrotated. */
+  bodyShapes(): RigidShape[] {
+    const sx = this.worldScaleX, sy = this.worldScaleY;
+    const friction = this.body?.friction ?? 0;
+    const out: RigidShape[] = [];
+    const polys = this.rigidPolys ?? (this.box ? [[
+      { x: this.box.offset.x - this.box.size.x / 2, y: this.box.offset.y - this.box.size.y / 2 },
+      { x: this.box.offset.x + this.box.size.x / 2, y: this.box.offset.y - this.box.size.y / 2 },
+      { x: this.box.offset.x + this.box.size.x / 2, y: this.box.offset.y + this.box.size.y / 2 },
+      { x: this.box.offset.x - this.box.size.x / 2, y: this.box.offset.y + this.box.size.y / 2 },
+    ]] : []);
+    if (this.colliderEnabled) for (const p of polys) out.push({ kind: "poly", v: p.map((q) => ({ x: q.x * sx, y: q.y * sy })), friction });
+    for (const c of this.children) {
+      if (!c.circle || c.body || !c.activeSelf || c.destroyed || !c.colliderEnabled) continue;
+      // the child's offset is in its own (rotated, scaled) frame; its position is in this object's scaled frame
+      const r = (c.rot * Math.PI) / 180, ox = c.circle.offset.x * c.sx, oy = c.circle.offset.y * c.sy;
+      const lx = c.lx + ox * Math.cos(r) - oy * Math.sin(r), ly = c.ly + ox * Math.sin(r) + oy * Math.cos(r);
+      const scale = Math.max(Math.abs(c.sx * sx), Math.abs(c.sy * sy));
+      out.push({ kind: "circle", c: { x: lx * sx, y: ly * sy }, r: c.circle.r * scale, friction: c.circle.friction ?? 0 });
+    }
+    return out;
+  }
+
+  private compoundKey() {
+    let k = this.colliderEnabled ? "1" : "0";
+    for (const c of this.children) if (c.circle && !c.body && c.activeSelf && !c.destroyed && c.colliderEnabled) k += `,${c.id}`;
+    return k;
+  }
+
+  /** A child collider of the free body was enabled, disabled or destroyed (Box2D then rebuilds the mass data). */
+  rigidShapesChanged() {
+    return !!this.body?.rigid && this.compoundKey() !== this.rigidChildKey;
   }
 
   /** World-space AABB of the BoxCollider2D. */
   worldBox(): Box | null {
-    if (!this.box) return null;
-    const sx = this.worldScaleX, sy = this.worldScaleY;
-    const cx = this.x + this.box.offset.x * sx, cy = this.y + this.box.offset.y * sy;
-    const hw = (this.box.size.x * Math.abs(sx)) / 2, hh = (this.box.size.y * Math.abs(sy)) / 2;
-    return { x0: cx - hw, y0: cy - hh, x1: cx + hw, y1: cy + hh };
+    const b = this.box;
+    if (!b) return null;
+    const sx = this.worldScaleX, sy = this.worldScaleY, x = this.x, y = this.y;
+    // cached until the transform or collider changes (most objects are at rest most of the time; boxes are
+    // never modified by callers)
+    const k = this.boxKey;
+    if (this.boxCache && k[0] === x && k[1] === y && k[2] === sx && k[3] === sy && k[4] === b.offset.x && k[5] === b.offset.y
+      && k[6] === b.size.x && k[7] === b.size.y) return this.boxCache;
+    const cx = x + b.offset.x * sx, cy = y + b.offset.y * sy;
+    const hw = (b.size.x * Math.abs(sx)) / 2, hh = (b.size.y * Math.abs(sy)) / 2;
+    k[0] = x; k[1] = y; k[2] = sx; k[3] = sy; k[4] = b.offset.x; k[5] = b.offset.y; k[6] = b.size.x; k[7] = b.size.y;
+    return (this.boxCache = { x0: cx - hw, y0: cy - hh, x1: cx + hw, y1: cy + hh });
   }
+
+  private boxCache: Box | null = null;
+  private boxKey = new Float64Array(8);
+  private shapeCache: { box: Box; poly?: Vec2[] } | null = null;
+  private shapeBox: Box | null = null;
+  private shapeRot = NaN;
 
   worldPoly(): Vec2[] | null {
     if (!this.poly) return null;
@@ -219,9 +391,35 @@ export class GO {
 
   // ---- components
 
-  setAnimation(lib: SpriteLibrary, defaultClip?: string) {
+  setAnimation(lib: SpriteLibrary, defaultClip?: string, spriteColliders?: SpriteCollider[]) {
     this.lib = lib;
     this.anim = new SpriteAnimator(lib, defaultClip);
+    if (spriteColliders) {
+      this.spriteColliders = spriteColliders;
+      this.anim.onSpriteChanged = (f) => this.applySpriteCollider(f);
+    }
+  }
+
+  /**
+   * tk2dBaseSprite.UpdateCollider (Physics2D): a Box sprite sets the BoxCollider2D offset/size and re-enables it,
+   * None disables it, Unset leaves it alone. (tk2dSprite._scale is 1 for every sprite this is used on.)
+   */
+  applySpriteCollider(frame: number) {
+    const d = this.spriteColliders?.[frame];
+    if (d === undefined) return;
+    if (d === null) {
+      this.colliderEnabled = false;
+      return;
+    }
+    this.box = { offset: d.offset, size: d.size, isTrigger: this.box?.isTrigger ?? false };
+    this.colliderEnabled = true;
+    this.syncBodyShape();
+  }
+
+  /** Object.Recycle (pooled prefabs); destroys unless the pool overrides it. */
+  recycle() {
+    if (this.onRecycle) this.onRecycle();
+    else this.destroy();
   }
 
   addBody(world: World, box: BoxColliderDef, gravityScale: number, collidesWith = 1 << Layer.TERRAIN) {
@@ -252,17 +450,65 @@ export class GO {
 
   destroy() {
     if (this.destroyed) return;
+    if (this.activeInHierarchy) this.notifyDisable();
     this.destroyed = true;
     this.audioHandle?.stop();
-    for (const c of this.children) c.destroy();
+    // colliders this object owns in the physics world go with it
+    const world = this.graph.world;
+    const owned = new Set<Collider>();
+    if (this.detector) owned.add(this.detector.real).add(this.detector.proxy);
+    if (this.terrainCollider) owned.add(this.terrainCollider);
+    for (const c of this.worldColliders) owned.add(c);
+    if (this.solidCollider) owned.add(this.solidCollider);
+    if (owned.size) {
+      for (const c of owned) c.enabled = false;
+      world.colliders = world.colliders.filter((c) => !owned.has(c));
+    }
+    for (const c of [...this.children]) c.destroy();
     this.graph.remove(this);
   }
 
   /** A pseudo Collider for hit tests (nail etc.). */
   hurtCollider(): Collider | null {
-    const b = this.worldBox();
-    if (!b) return null;
-    return { name: this.name, box: b, layer: this.layer, isTrigger: true, owner: this, enabled: this.colliderEnabled && this.activeInHierarchy };
+    const shape = this.worldShape();
+    if (!shape) return null;
+    return { name: this.name, ...shape, layer: this.layer, isTrigger: true, owner: this, enabled: this.colliderEnabled && this.activeInHierarchy };
+  }
+
+  /** World z rotation (degrees) including parents. */
+  get worldRot(): number {
+    return this.rot + (this.parent ? this.parent.worldRot : 0);
+  }
+
+  /**
+   * The BoxCollider2D in world space: its bounds, plus the exact rotated quad when the object is rotated
+   * (e.g. a spinning barrel), so hit tests use the real shape.
+   */
+  worldShape(): { box: Box; poly?: Vec2[] } | null {
+    const box = this.worldBox();
+    if (!box || !this.box) return null;
+    const r = this.worldRot;
+    // same transform as last time (worldBox returned its cached box) → same shape
+    if (this.shapeCache && this.shapeBox === box && this.shapeRot === r) return this.shapeCache;
+    this.shapeBox = box;
+    this.shapeRot = r;
+    if (Math.abs(r % 360) < 1e-6) return (this.shapeCache = { box });
+    const sx = this.worldScaleX, sy = this.worldScaleY;
+    const c = Math.cos((r * Math.PI) / 180), s = Math.sin((r * Math.PI) / 180);
+    const { offset: o, size: z } = this.box;
+    const poly: Vec2[] = new Array(4);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < 4; i++) {
+      const u = i === 0 || i === 3 ? -0.5 : 0.5, v = i < 2 ? -0.5 : 0.5;
+      const lx = (o.x + u * z.x) * sx, ly = (o.y + v * z.y) * sy;
+      const px = this.x + lx * c - ly * s, py = this.y + lx * s + ly * c;
+      poly[i] = { x: px, y: py };
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
+    }
+    return (this.shapeCache = { box: { x0, y0, x1, y1 }, poly });
   }
 }
 
@@ -275,6 +521,8 @@ export class SceneGraph {
   globals!: GlobalVars;
   /** Object.Destroy(go, delay) */
   pendingDestroy: { go: GO; t: number }[] = [];
+  /** Collider2D.gameObject for a physics-world collider (FsmWorld adds stand-ins for scene terrain). */
+  colliderGO: (c: Collider) => GO | null = (c) => (c.owner instanceof GO ? c.owner : null);
 
   constructor(readonly world: World) {}
 

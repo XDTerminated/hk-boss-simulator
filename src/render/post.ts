@@ -224,6 +224,23 @@ class GL {
 
 export interface Grading { luts: Uint8Array; saturation: number }
 
+/** webglcontextlost / webglcontextrestored: allow restoration and rebuild GPU state when it happens. */
+function watchContext(canvas: HTMLCanvasElement, lost: () => void, restored: () => void) {
+  canvas.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+    lost();
+  });
+  canvas.addEventListener("webglcontextrestored", restored);
+}
+
+function releaseContext(gl: GL | null) {
+  try {
+    gl?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+  } catch {
+    /* already gone */
+  }
+}
+
 export class CameraPost {
   readonly canvas: HTMLCanvasElement;
   private gl: GL | null;
@@ -236,21 +253,38 @@ export class CameraPost {
 
   constructor() {
     this.canvas = document.createElement("canvas");
-    this.gl = GL.create(this.canvas);
-    if (this.gl) {
-      try {
-        this.gl.program("down", FS_DOWNSAMPLE);
-        this.gl.program("bblur", FS_BLOOM_BLUR);
-        this.gl.program("final", FS_FINAL);
-      } catch (e) {
-        console.warn("post-processing disabled:", e);
-        this.gl = null;
-      }
+    this.gl = this.init();
+    // GPU reset / driver update: drop to the Canvas2D path until the browser restores the context
+    watchContext(this.canvas, () => (this.gl = null), () => {
+      this.src = this.lut = null;
+      this.a = this.b = undefined;
+      this.gl = this.init();
+      this.setGrading(this.grading);
+    });
+  }
+
+  private init(): GL | null {
+    const gl = GL.create(this.canvas);
+    if (!gl) return null;
+    try {
+      gl.program("down", FS_DOWNSAMPLE);
+      gl.program("bblur", FS_BLOOM_BLUR);
+      gl.program("final", FS_FINAL);
+      return gl;
+    } catch (e) {
+      console.warn("post-processing disabled:", e);
+      return null;
     }
   }
 
   get available() {
     return !!this.gl;
+  }
+
+  /** Release the WebGL context now rather than whenever it is garbage-collected. */
+  dispose() {
+    releaseContext(this.gl);
+    this.gl = null;
   }
 
   setGrading(g: Grading | null) {
@@ -268,7 +302,7 @@ export class CameraPost {
   /** Run bloom + colour correction on `src` (w×h); returns the canvas holding the result, or null. */
   process(src: HTMLCanvasElement): HTMLCanvasElement | null {
     const gl = this.gl;
-    if (!gl) return null;
+    if (!gl || gl.gl.isContextLost()) return null;
     const G = gl.gl;
     const w = src.width, h = src.height;
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -327,21 +361,35 @@ export class LightBlur {
 
   constructor() {
     this.canvas = document.createElement("canvas");
-    this.gl = GL.create(this.canvas);
-    if (this.gl) {
-      try {
-        this.gl.program("blur", FS_LIGHT_BLUR);
-      } catch (e) {
-        console.warn("light blur disabled:", e);
-        this.gl = null;
-      }
+    this.gl = this.init();
+    watchContext(this.canvas, () => (this.gl = null), () => {
+      this.src = null;
+      this.a = this.b = undefined;
+      this.gl = this.init();
+    });
+  }
+
+  private init(): GL | null {
+    const gl = GL.create(this.canvas);
+    if (!gl) return null;
+    try {
+      gl.program("blur", FS_LIGHT_BLUR);
+      return gl;
+    } catch (e) {
+      console.warn("light blur disabled:", e);
+      return null;
     }
+  }
+
+  dispose() {
+    releaseContext(this.gl);
+    this.gl = null;
   }
 
   /** Blur the background render (H,V,H,V) and apply the plane's × (1 + vibrance). */
   process(src: HTMLCanvasElement, vibrance: number): HTMLCanvasElement | null {
     const gl = this.gl;
-    if (!gl) return null;
+    if (!gl || gl.gl.isContextLost()) return null;
     const w = src.width, h = src.height;
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;

@@ -27,6 +27,7 @@ html, body {
 #ui {
   position: fixed;
   inset: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -241,6 +242,7 @@ h2 {
 
 #info {
   position: fixed;
+  z-index: 2;
   bottom: 12px;
   left: 12px;
   margin: 0;
@@ -257,6 +259,7 @@ h2 {
 
 #error {
   position: fixed; inset: 0;
+  z-index: 3;
   display: grid; place-items: center;
   padding: 24px;
   background: #000;
@@ -265,22 +268,4 @@ h2 {
 }
 #error[hidden] { display: none; }
 
-/* ---------- boss title (AreaTitleController) ---------- */
-.boss-title {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 18vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  pointer-events: none;
-  color: #fff;
-  text-shadow: 0 0 18px rgba(0, 0, 0, 0.9);
-  animation: titlein 1.2s ease-out;
-  transition: opacity 1.2s;
-}
-.boss-title.out { opacity: 0; }
-.boss-title .super, .boss-title .sub { font: 400 28px var(--title-font); letter-spacing: 0.2em; text-transform: uppercase; }
-.boss-title .main { font: 700 82px/1 var(--title-font); letter-spacing: 0.06em; text-transform: uppercase; }
-@keyframes titlein { from { opacity: 0; letter-spacing: 0.3em; } to { opacity: 1; } }
+/* (boss titles are drawn on the HUD canvas: src/ui/areaTitle.ts) */

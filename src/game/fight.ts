@@ -1,16 +1,18 @@
 // One fight: hero + arena + enemies, running Unity's frame order.
 //   [FixedUpdate -> physics -> collision/trigger callbacks] x N (50 Hz accumulator, scaled time)
 //   input -> Update -> coroutines -> LateUpdate (animators) -> render
-import type { AudioSystem } from "../engine/audio";
+import type { AudioPos, AudioSystem } from "../engine/audio";
+import { AUDIO_PLAYER_ACTOR, heroDeathSoundSource, heroSoundSource, KNIGHT_Z, LISTENER_Z } from "../engine/audioSources";
+import type { AudioSourceSpec } from "../engine/spatial";
 import { type Coroutine, CoroutineRunner, waitSeconds } from "../engine/coroutine";
 import type { Input } from "../engine/input";
-import { type Box, type Collider, FIXED_DT, Layer, MAX_DT, polyOverlapsBox, type Vec2, type World } from "../engine/physics";
+import { type Box, type Collider, FIXED_DT, Layer, MAX_DT, type Vec2, type World, colliderOverlapsBox, colliderOverlapsPoly } from "../engine/physics";
 import type { SpriteLibrary } from "../engine/tk2d";
 import { Time } from "../engine/time";
 import { roundToInt } from "../enemy/healthManager";
 import { AttackTypes, type HealthManager, type HitInstance } from "../enemy/healthManager";
 import { HC, KNIGHT_BODY } from "../hero/constants";
-import { HeroController, type HeroEvent } from "../hero/heroController";
+import { HERO_SOUNDS, HeroController, type HeroEvent } from "../hero/heroController";
 import type { NailSlash } from "../hero/nailSlash";
 import { SpellControl } from "../hero/spells";
 import { HEADLESS } from "../engine/assets";
@@ -21,7 +23,7 @@ import { KnightFx } from "../render/knightFx";
 import { FramePipeline, type Viewport } from "../render/pipeline";
 import type { LookCarrier, SceneLook } from "../render/sceneLook";
 import { StaticLayers } from "../render/staticLayers";
-import { type Drawable, mergeDrawables, sortDrawables, View } from "../render/view";
+import { type Drawable, mergeDrawablesInto, sortDrawables, View } from "../render/view";
 import { HeroDeath, preloadHeroDeath } from "./heroDeath";
 import type { Loadout } from "./loadout";
 
@@ -91,9 +93,24 @@ export class Fight {
   /** Fraction of a fixed step since the last physics update (Rigidbody2D interpolation). */
   renderAlpha = 1;
   private staticSrc: Drawable[] | null = null;
+  /** The room's static scenery, sorted once (diagnostics), and split at the BlurPlane: near (scene camera), far (background camera). */
   private staticSorted: Drawable[] = [];
-  private staticSet = new Set<Drawable>();
+  private staticNear: Drawable[] = [];
+  private staticFar: Drawable[] = [];
+  private staticSplitZ = NaN;
   private staticLayers: StaticLayers | null = null;
+  /** Per-frame draw lists, reused so rendering allocates (almost) nothing per frame. */
+  private readonly frameDyn: Drawable[] = [];
+  private readonly frameDynNear: Drawable[] = [];
+  private readonly frameDynFar: Drawable[] = [];
+  private readonly frameNear: Drawable[] = [];
+  private readonly frameFar: Drawable[] = [];
+  private frameNearStatic = new Uint8Array(0);
+  private frameFarStatic = new Uint8Array(0);
+  /** The Knight's drawable (sorting layer Default, order 0, z 0.004); reads renderHx/renderHy. */
+  private renderHx = 0;
+  private renderHy = 0;
+  private readonly knightDrawable: Drawable = { sortLayer: 0, order: 0, z: 0.004, draw: (v) => this.drawKnight(v) };
   /** Hit cracks, ghost slashes, slash impacts… */
   readonly fx: FxLayer;
   /** CameraTarget + CameraController port (advanced in Update/LateUpdate with scaled time). */
@@ -141,7 +158,7 @@ export class Fight {
         input,
         co: this.co,
         freezeMoment: (d, w, u, t) => this.FreezeMoment(d, w, u, t),
-        sfx: (name, volume) => this.sfx(name, volume),
+        sfx: (name, volume) => this.heroSfx(name, volume),
         loop: (name, playing) => this.loop(name, playing),
         emit: (e, data) => this.heroEvent(e, data),
       },
@@ -156,6 +173,7 @@ export class Fight {
     this.camera.init(this.heroCam());
     this.view.x = this.camera.x;
     this.view.y = this.camera.y;
+    this.updateListener(0);
     if (this.look?.heroLightColor) this.knightFx.lightColor = this.look.heroLightColor;
     if (this.look?.overLayer !== undefined) this.knightFx.overLayer = this.look.overLayer;
     void this.knightFx.load();
@@ -163,8 +181,46 @@ export class Fight {
     arena.start(this);
   }
 
-  sfx(name: string, volume = 1, pitch = 1) {
-    this.audio?.play(name, { volume, pitch });
+  /**
+   * A gameplay sound. With `at` it plays on `source` (default "Audio Player Actor", what HealthManager & co. spawn
+   * at transform.position) and is spatialised from there; without, it plays 2D.
+   */
+  sfx(name: string, volume = 1, pitch = 1, at?: AudioPos, source: AudioSourceSpec = AUDIO_PLAYER_ACTOR) {
+    this.audio?.play(name, { volume, pitch, at, source: at ? source : undefined });
+  }
+
+  /** The Knight's transform (z 0.004), read live by sources that follow him. */
+  private readonly knightPos: AudioPos = ((f: Fight) => ({
+    get x() { return f.hero.body.x; },
+    get y() { return f.hero.body.y; },
+    z: KNIGHT_Z,
+  }))(this);
+
+  /** A Knight sound, on the AudioSource HeroController / HeroAudioController / his FSMs play it on. */
+  private heroSfx(name: string, volume?: number) {
+    const s = heroSoundSource(name);
+    const at = s.follow ? this.knightPos : { x: this.hero.body.x, y: this.hero.body.y, z: KNIGHT_Z };
+    // HeroAudioController: Knight/Sounds/Jump, Landing and Walljump are volume 0.5; JUMP and SOFT_LANDING both
+    // re-randomise the Jump source's pitch (0.9–1.1; the landing case randomises Jump, not Landing — as in the
+    // game), WALLJUMP the Walljump source's
+    let pitch = 1;
+    let vol = volume ?? 1;
+    if (name === HERO_SOUNDS.JUMP || name === HERO_SOUNDS.SOFT_LANDING) this.jumpPitch = 0.9 + Math.random() * 0.2;
+    if (name === HERO_SOUNDS.WALLJUMP) this.wallJumpPitch = 0.9 + Math.random() * 0.2;
+    if (name === HERO_SOUNDS.JUMP) { pitch = this.jumpPitch; vol *= 0.5; }
+    if (name === HERO_SOUNDS.WALLJUMP) { pitch = this.wallJumpPitch; vol *= 0.5; }
+    if (name === HERO_SOUNDS.SOFT_LANDING) vol *= 0.5;
+    this.audio?.play(name, { volume: vol, pitch, source: s.spec, at });
+  }
+
+  private jumpPitch = 1;
+  private wallJumpPitch = 1;
+  /** HeroAudioController.FadeInVolume(falling, 0.7): volume 0 → 1 over 0.7 s of game time. */
+  private fallingFade: { gain: AudioParam | undefined; t: number } | null = null;
+
+  /** AudioListener = tk2dCamera (camera centre + CameraParent shake, z -38.1). */
+  private updateListener(dt: number) {
+    this.audio?.setListener(this.camera.x + this.view.shakeX, this.camera.y + this.view.shakeY, LISTENER_Z, dt);
   }
 
   private loops = new Map<string, { stop(): void }>();
@@ -173,12 +229,28 @@ export class Fight {
   loop(name: string, playing: boolean) {
     const cur = this.loops.get(name);
     if (playing && !cur && !this.debug.paused) {
-      const h = this.audio?.play(name, { loop: true });
-      if (h) this.loops.set(name, h);
+      const s = heroSoundSource(name);
+      // Knight/Sounds/Wallslide isn't a looping source: one play per slide (HeroController plays it once)
+      const looped = name !== HERO_SOUNDS.WALLSLIDE;
+      const falling = name === HERO_SOUNDS.FALLING;
+      const h = this.audio?.play(name, { loop: looped, volume: falling ? 0 : 1, source: s.spec, at: this.knightPos });
+      if (h) {
+        this.loops.set(name, h);
+        if (falling) this.fallingFade = { gain: h.gain, t: 0 };
+      }
     } else if (!playing && cur) {
       cur.stop();
       this.loops.delete(name);
+      if (name === HERO_SOUNDS.FALLING) this.fallingFade = null;
     }
+  }
+
+  /** Update-phase audio work driven by game time. */
+  private updateHeroAudio(dt: number) {
+    const f = this.fallingFade;
+    if (!f || !f.gain || f.t >= 0.7) return;
+    f.t += dt;
+    f.gain.value = Math.min(1, f.t / 0.7);
   }
 
   /** Stop every looping sound (pause, end of fight). */
@@ -213,7 +285,8 @@ export class Fight {
     this.heroDeath = new HeroDeath(
       {
         lib: this.lib, world: this.world, playerData: h.playerData, co: this.co, fx: this.fx,
-        sfx: (n, v) => this.sfx(n, v),
+        // Hero Death Anim spawns its audio players at the Hero Death object (where the Knight died)
+        sfx: (n, v) => this.sfx(n, v, 1, { x: h.body.x, y: h.body.y, z: KNIGHT_Z }, heroDeathSoundSource(n)),
         cameraShake: (m, t) => this.cameraShake(m, t),
         freezeMomentType: (t) => this.freezeMomentType(t),
         lightDeath: () => this.knightFx.death(),
@@ -234,6 +307,13 @@ export class Fight {
     yield* waitSeconds(0.8);
     // ReadyForRespawn in the game; here the fight ends and the results screen shows over the black screen.
     this.end("death");
+  }
+
+  /** Leaving the fight: release GPU resources now instead of waiting for garbage collection. */
+  dispose() {
+    this.stopLoops();
+    this.pipeline?.dispose();
+    this.pipeline = null;
   }
 
   end(result: FightOutcome["result"]) {
@@ -352,6 +432,7 @@ export class Fight {
     this.input.update();
     const hero = this.hero;
     hero.update(dt);
+    this.updateHeroAudio(dt);
     hero.spells?.update(dt);
     this.heroDeath?.update(dt);
     for (const e of this.enemies) e.update?.(dt);
@@ -380,6 +461,7 @@ export class Fight {
     } else {
       this.view.shakeX = this.view.shakeY = 0;
     }
+    this.updateListener(dt);
   }
 
   private fixedStep() {
@@ -394,12 +476,22 @@ export class Fight {
     for (const e of this.enemies) e.afterPhysics?.();
     if (hero.spells) {
       hero.spells.afterPhysics();
-      hero.spells.stepProjectiles(FIXED_DT, (x, y, dx, reach) => !!this.world.raycast({ x, y }, { x: Math.sign(dx) || 1, y: 0 }, Math.abs(dx) + reach, 1 << Layer.TERRAIN));
+      hero.spells.stepProjectiles(FIXED_DT, (x, y, dx, reach) => {
+        // the Terrain Checker trigger fires on its first overlap, including when the ball spawns inside a wall
+        // (a raycast that starts inside a collider ignores it)
+        const ahead = x + (Math.sign(dx) || 1) * reach;
+        for (const c of this.world.colliders) {
+          if (c.layer !== Layer.TERRAIN || c.enabled === false || c.isTrigger) continue;
+          const b = c.box;
+          if (ahead >= b.x0 && ahead <= b.x1 && y >= b.y0 && y <= b.y1) return true;
+        }
+        return !!this.world.raycast({ x, y }, { x: Math.sign(dx) || 1, y: 0 }, Math.abs(dx) + reach, 1 << Layer.TERRAIN);
+      });
       // spell hit boxes ("damages_enemy" with attackType Spell): TakeDamage every step while overlapping
       for (const h of hero.spells.hits()) {
         for (const e of this.enemies) {
           for (const c of e.hurtColliders()) {
-            if (c.enabled === false || !polyOverlapsBox(h.poly, c.box)) continue;
+            if (c.enabled === false || !colliderOverlapsPoly(c, h.poly)) continue;
             const hit = {
               source: h.source, attackType: h.attackType, circleDirection: false, damageDealt: h.damage,
               direction: h.direction, ignoreInvulnerable: false, magnitudeMultiplier: h.magnitude, multiplier: 1,
@@ -417,7 +509,7 @@ export class Fight {
       const poly = s.worldPoly();
       for (const e of this.enemies) {
         for (const c of e.hurtColliders()) {
-          if (c.enabled === false || !polyOverlapsBox(poly, c.box)) continue;
+          if (c.enabled === false || !colliderOverlapsPoly(c, poly)) continue;
           s.onTrigger(c);
           let set = this.slashHits.get(s);
           if (!set) this.slashHits.set(s, (set = new Set()));
@@ -436,7 +528,7 @@ export class Fight {
       const sb = hero.sharpShadowBox();
       for (const e of this.enemies) {
         for (const c of e.hurtColliders()) {
-          if (c.enabled === false || !overlaps(sb, c.box)) continue;
+          if (c.enabled === false || !colliderOverlapsBox(c, sb)) continue;
           const hit = {
             source: { x: hero.body.x, y: hero.body.y }, attackType: AttackTypes.SharpShadow, circleDirection: false, damageDealt: dmg,
             direction: 0, ignoreInvulnerable: false, magnitudeMultiplier: 0, multiplier: 1,
@@ -452,7 +544,7 @@ export class Fight {
     for (const e of this.enemies) {
       for (const c of e.damageColliders()) {
         if (c.enabled === false || !c.damage || c.damage.amount <= 0) continue;
-        if (!overlaps(hb, c.box)) continue;
+        if (!colliderOverlapsBox(c, hb)) continue;
         // HeroBox compares against the damager's transform.position.x, not its collider centre
         const owner = c.owner as { x?: unknown } | undefined;
         hero.CheckForDamage(c, typeof owner?.x === "number" ? owner.x : (c.box.x0 + c.box.x1) / 2);
@@ -539,6 +631,7 @@ export class Fight {
       vp = { x: 0, y: 0, w: view.width, h: view.height, heightMult: 1 };
     }
     this.viewport = vp;
+    if (vp.w < 1 || vp.h < 1) return; // zero-size window (e.g. DevTools covering the page): nothing to draw
     const ctx = view.ctx;
     const clearColor = this.arena.backgroundColor ?? "#0d0f14";
 
@@ -546,52 +639,52 @@ export class Fight {
     ctx.fillStyle = clearColor;
     ctx.fillRect(0, 0, view.width, view.height);
 
-    // the room's ~900 static sprites are sorted once; only the per-frame drawables are sorted each frame
+    // the room's ~900 static sprites are sorted (and split at the BlurPlane) once; only the per-frame drawables
+    // are sorted each frame. Splitting before merging gives the same order as merging then filtering (the merge
+    // order of two drawables depends only on the pair).
+    const plane = pipe ? this.look?.blurPlane : undefined;
+    const splitZ = plane ? plane.z : NaN;
+    // (without a BlurPlane everything is near; with one, like the filters this replaces, a NaN depth is neither)
+    const isNear = (d: Drawable) => !plane || d.z <= splitZ, isFar = (d: Drawable) => !!plane && d.z > splitZ;
     const stat = this.arena.staticScenery?.() ?? [];
-    if (stat !== this.staticSrc) {
+    if (stat !== this.staticSrc || !Object.is(splitZ, this.staticSplitZ)) {
       this.staticSrc = stat;
+      this.staticSplitZ = splitZ;
       this.staticSorted = [...stat];
       sortDrawables(this.staticSorted);
-      this.staticSet = new Set(stat);
+      this.staticNear = this.staticSorted.filter(isNear);
+      this.staticFar = this.staticSorted.filter(isFar);
       if (!this.staticLayers && stat.length > 50 && !HEADLESS && typeof document !== "undefined") this.staticLayers = new StaticLayers();
     }
-    const list: Drawable[] = [...this.arena.scenery(view)];
-    for (const e of this.enemies) list.push(...e.drawables());
-    // Knight (sorting layer Default, order 0, z 0.004)
-    list.push({
-      sortLayer: 0, order: 0, z: 0.004,
-      draw: (v) => {
-        v.setDepth(0.004);
-        const flash = hero.flash.fx;
-        // Die(): renderer.enabled = false (Hero Death draws the corpse instead)
-        if (!hero.cState.dead) {
-          this.lib.draw(v.ctx, hero.animCtrl.animator.spriteFrame, hx, hy, hero.body.scaleX * KNIGHT_BODY.spriteScaleX, 1, 1, {
-            color: hero.spriteColor,
-            flash,
-          });
-        }
-        for (const s of Object.values(hero.slashes)) {
-          if (!s.meshEnabled) continue;
-          const p = s.worldPos();
-          this.lib.draw(v.ctx, s.anim.spriteFrame, p.x + (hx - hero.body.x), p.y + (hy - hero.body.y), s.worldScaleX(), s.scale.y);
-        }
-        hero.drawEffects(v, hx - hero.body.x, hy - hero.body.y);
-        hero.spells?.draw(v);
-        this.fx.draw(v);
-      },
-    });
-    list.push(...this.knightFx.drawables(hx, hy, Math.sign(hero.body.scaleX) || 1));
-    if (this.heroDeath) list.push(...this.heroDeath.drawables(alpha));
+    const list = this.frameDyn;
+    list.length = 0;
+    for (const d of this.arena.scenery(view)) list.push(d);
+    for (const e of this.enemies) for (const d of e.drawables()) list.push(d);
+    this.renderHx = hx;
+    this.renderHy = hy;
+    list.push(this.knightDrawable);
+    for (const d of this.knightFx.drawables(hx, hy, Math.sign(hero.body.scaleX) || 1)) list.push(d);
+    if (this.heroDeath) for (const d of this.heroDeath.drawables(alpha)) list.push(d);
     sortDrawables(list);
-    const all = mergeDrawables(this.staticSorted, list);
-    let near = all;
-    const plane = this.look?.blurPlane;
+    const dynNear = this.frameDynNear, dynFar = this.frameDynFar;
+    dynNear.length = dynFar.length = 0;
+    for (const d of list) {
+      if (isNear(d)) dynNear.push(d);
+      else if (isFar(d)) dynFar.push(d);
+    }
+    const near = this.frameNear;
+    const nNear = this.staticNear.length + dynNear.length;
+    if (this.frameNearStatic.length < nNear) this.frameNearStatic = new Uint8Array(nNear * 2);
+    near.length = mergeDrawablesInto(near, this.frameNearStatic, this.staticNear, dynNear);
     if (pipe && plane) {
       // the scene camera's far clip ends at the BlurPlane; the background camera renders the rest
-      pipe.background(view, all.filter((d) => d.z > plane.z), clearColor);
-      near = all.filter((d) => d.z <= plane.z);
+      const far = this.frameFar;
+      const nFar = this.staticFar.length + dynFar.length;
+      if (this.frameFarStatic.length < nFar) this.frameFarStatic = new Uint8Array(nFar * 2);
+      far.length = mergeDrawablesInto(far, this.frameFarStatic, this.staticFar, dynFar);
+      pipe.background(view, far, clearColor);
     }
-    if (this.staticLayers && pipe) this.staticLayers.draw(view, near, (d) => this.staticSet.has(d));
+    if (this.staticLayers && pipe) this.staticLayers.draw(view, near, this.frameNearStatic);
     else for (const d of near) d.draw(view);
     if (pipe) pipe.end(out, vp);
 
@@ -608,6 +701,28 @@ export class Fight {
       out.restore();
     }
     view.screen();
+  }
+
+  /** The Knight, his slashes, effects, spells and hit fx (sorting layer Default, order 0, z 0.004). */
+  private drawKnight(v: View) {
+    const hero = this.hero, hx = this.renderHx, hy = this.renderHy;
+    v.setDepth(0.004);
+    const flash = hero.flash.fx;
+    // Die(): renderer.enabled = false (Hero Death draws the corpse instead)
+    if (!hero.cState.dead) {
+      this.lib.draw(v.ctx, hero.animCtrl.animator.spriteFrame, hx, hy, hero.body.scaleX * KNIGHT_BODY.spriteScaleX, 1, 1, {
+        color: hero.spriteColor,
+        flash,
+      });
+    }
+    for (const s of Object.values(hero.slashes)) {
+      if (!s.meshEnabled) continue;
+      const p = s.worldPos();
+      this.lib.draw(v.ctx, s.anim.spriteFrame, p.x + (hx - hero.body.x), p.y + (hy - hero.body.y), s.worldScaleX(), s.scale.y);
+    }
+    hero.drawEffects(v, hx - hero.body.x, hy - hero.body.y);
+    hero.spells?.draw(v);
+    this.fx.draw(v);
   }
 
   private drawDebug(ox: number, oy: number) {
@@ -665,7 +780,4 @@ export class Fight {
   }
 }
 
-function overlaps(a: Box, b: Box) {
-  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-}
 

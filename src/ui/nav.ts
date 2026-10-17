@@ -184,7 +184,7 @@ export const NavHub = {
           }
         } else {
           const nav = this.top();
-          if (nav && this.enabled) {
+          if (nav && this.enabled && !this.capture) {
             if (edge(0)) nav.confirm();
             if (edge(1) || edge(9)) nav.back();
             const ax = pad.axes[0] ?? 0, ay = pad.axes[1] ?? 0;

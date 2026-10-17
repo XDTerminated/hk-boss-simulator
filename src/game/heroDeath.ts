@@ -12,6 +12,7 @@ import { Body, FIXED_DT, type Vec2, type World } from "../engine/physics";
 import { SpriteAnimator, SpriteLibrary } from "../engine/tk2d";
 import type { PlayerData } from "../hero/playerData";
 import type { FxLayer } from "../render/fx";
+import { fixedFrame, ParticleLib, ParticleWorld, type PNode, type PSFrame, type PSInstance } from "../render/particles";
 import type { Drawable, View } from "../render/view";
 
 export interface HeroDeathEnv {
@@ -42,6 +43,9 @@ interface DeathAssets {
 }
 
 let assets: DeathAssets = { shade: null, sprites: {} };
+/** Knight/Hero Death (resources.assets #7512): its ParticleSystems (Particle Wave, Shade Particles, Ash L/R). */
+const HERO_DEATH_TREE = "resources.assets:7512";
+let particleLib: ParticleLib | null = null;
 let loading: Promise<void> | null = null;
 
 /** Load the Shade library and the death sprites once (no-op headless; logic never needs them). */
@@ -64,6 +68,7 @@ export function preloadHeroDeath(): Promise<void> {
       }));
     } catch { /* not exported */ }
     assets = next;
+    particleLib = await ParticleLib.require([HERO_DEATH_TREE]);
   })();
   return loading;
 }
@@ -117,22 +122,24 @@ function crackAlpha(t: number) {
 
 // ---------------------------------------------------------------- corpses (Rigidbody2D stand-ins)
 
-/** Moment of inertia (mass 1) of the prefabs' PolygonCollider2D about the centroid. */
-const HEAD_INERTIA = 0.1315;
-const NAIL_INERTIA = 0.0417;
 /** PhysicsMaterial2D "Geo Small" (#1073) friction on every corpse collider. */
 const FRICTION = 0.2;
 
+/** The prefabs' PolygonCollider2D paths (resources.assets; the head's is concave and is split into convex parts). */
+const SHAPES: Record<CorpseKind, [number, number][]> = {
+  head: [[0.44531, 0.39844], [0, -0.03125], [-0.42188, 0.52344], [-0.51562, 0.17969], [-0.25, -0.49219], [0.28906, -0.57031], [0.50781, 0.17969]],
+  nail: [[0.21875, 0.17188], [-0.40625, -0.20312], [0.32031, 0.00781], [0.44531, 0.17188]],
+  chip1: [[0.02189, 0.12263], [-0.07949, 0.06521], [-0.03521, -0.11074], [0.09127, -0.06521]],
+  chip2: [[-0.05283, 0.14807], [-0.08631, -0.10008], [0.0635, 0.0501]],
+};
+
 type CorpseKind = "head" | "nail" | "chip1" | "chip2";
 
+/** A free Rigidbody2D (mass 1) with the prefab's polygon: tumbles, slides and settles in the Box2D-style solver. */
 class Corpse {
   readonly body: Body;
-  /** transform z rotation, degrees (CCW). */
-  rot = 0;
-  /** angular velocity, degrees/s. */
-  av = 0;
+  /** Rigidbody2D.AddTorque (ForceMode2D.Force) applied on the next step. */
   pendingTorque = 0;
-  grounded = false;
   stuck = false;
   bouncing = true;
   steps = 0;
@@ -143,36 +150,35 @@ class Corpse {
   constructor(
     readonly kind: CorpseKind,
     x: number, y: number,
-    size: number,
     gravityScale: number,
-    readonly angularDamping: number,
+    angularDamping: number,
     readonly bounceFactor: number,
-    readonly inertia: number,
   ) {
-    this.body = new Body({ x: 0, y: 0 }, { x: size, y: size });
+    this.body = new Body({ x: 0, y: 0 }, { x: 0.1, y: 0.1 });
     this.body.x = this.body.prevX = x;
     this.body.y = this.body.prevY = y;
     this.body.gravityScale = gravityScale;
+    this.body.setRigidShapes([{ kind: "poly", v: SHAPES[kind].map(([px, py]) => ({ x: px, y: py })), friction: FRICTION }]);
+    this.body.rigid!.angularDamping = angularDamping;
   }
-}
 
-// ---------------------------------------------------------------- particles (procedural ParticleSystem stand-ins)
-
-interface Part {
-  x: number; y: number; vx: number; vy: number; ax: number; ay: number;
-  life: number; max: number; size: number; rot: number; spin: number;
-  tex: "particle_01" | "particles_ash"; tile: number;
-  /** size-over-lifetime curve id */
-  curve: "wave" | "shade" | "none";
-  /** Limit Velocity Over Lifetime (limit 0, dampen) */
-  dampen: number;
-  layer: "over" | "default";
-}
-
-function sizeCurve(c: Part["curve"], t: number) {
-  if (c === "wave") return t < 0.7914 ? 1 + (0.908 - 1) * (t / 0.7914) : 0.908 + (0.338 - 0.908) * Math.min(1, (t - 0.7914) / (0.997 - 0.7914));
-  if (c === "shade") return t < 0.7415 ? 0.351 + (0.683 - 0.351) * (t / 0.7415) : 0.683 * (1 - (t - 0.7415) / (1 - 0.7415));
-  return 1;
+  /** transform z rotation, degrees (CCW). */
+  get rot() {
+    return this.body.rigid!.angle / DEG;
+  }
+  set rot(v: number) {
+    this.body.rigid!.angle = v * DEG;
+  }
+  /** angular velocity, degrees/s. */
+  get av() {
+    return this.body.rigid!.w / DEG;
+  }
+  set av(v: number) {
+    this.body.rigid!.w = v * DEG;
+  }
+  get inertia() {
+    return this.body.rigid!.I;
+  }
 }
 
 // ---------------------------------------------------------------- Hero Death
@@ -192,14 +198,10 @@ export class HeroDeath {
   private shadeTime = 0;
   private crackT = 0;
   private corpses: Corpse[] = [];
-  private parts: Part[] = [];
-  private ash = false;
-  private ashAcc = 0;
-  private waveAcc = 0;
-  private waveT = 0;
-  private shadeAcc = 0;
-  private shadeT = 0;
   private rumbling = false;
+  /** The Hero Death object's ParticleSystems (playOnAwake ones start with it; Ash L/R are played by the FSM). */
+  private readonly pw: ParticleWorld | null;
+  private readonly systems = new Map<string, PSInstance>();
 
   /** Knight transform at death + Knight localScale.x. */
   constructor(private env: HeroDeathEnv, knightX: number, knightY: number, knightScaleX: number) {
@@ -213,6 +215,25 @@ export class HeroDeath {
     };
     // child Hit Crack (local (-0.21, -0.5), RandomRotationRange ±15, Animator "hit_crack_simple") plays on enable
     env.fx.hitCrack(this.x - 0.21 * this.sx, this.y);
+    // particle children (Hero Death: lossy scale = the Knight's x scale; z ≈ the Knight's 0.004)
+    this.pw = particleLib ? new ParticleWorld(particleLib, env.world) : null;
+    const root = particleLib?.tree(HERO_DEATH_TREE);
+    const add = (n: PNode, px: number, py: number, pz: number, active: boolean) => {
+      const x = px + (n.p?.[0] ?? 0) * this.sx, y = py + (n.p?.[1] ?? 0), z = pz + (n.p?.[2] ?? 0);
+      const act = active && n.a !== false;
+      if (n.id && this.pw) {
+        const q = n.q ?? [0, 0, 0, 1];
+        const pureZ = Math.abs(q[0]) < 1e-6 && Math.abs(q[1]) < 1e-6;
+        const f: PSFrame = fixedFrame(x, y, z, {
+          psx: this.sx, rot: pureZ ? (2 * Math.atan2(q[2], q[3]) * 180) / Math.PI : 0,
+          lsx: n.s?.[0] ?? 1, lsy: n.s?.[1] ?? 1, lsz: n.s?.[2] ?? 1, active: act,
+        });
+        const inst = this.pw.create(n.id, f, pureZ ? null : q);
+        if (inst) this.systems.set(n.n, inst);
+      }
+      for (const c of n.c ?? []) add(c, x, y, z, act);
+    };
+    if (root) for (const c of root.c ?? []) add(c, this.x, this.y, 0.004, true);
     env.co.start(this.fsm(), this);
   }
 
@@ -239,10 +260,12 @@ export class HeroDeath {
     this.flingNail();
     this.rumbling = true;
     // [Perma Burst?] permadeathMode 0 → [Ash Particle]: Ash L/R play, wait for the Death clip to complete
-    this.ash = true;
+    this.systems.get("Ash L")?.play();
+    this.systems.get("Ash R")?.play();
     while (!this.deathDone) yield;
     // [Facing Check] stop ash, RumblingMed = false, StopRumble; SendEventByScale (world x scale)
-    this.ash = false;
+    this.systems.get("Ash L")?.stop();
+    this.systems.get("Ash R")?.stop();
     this.rumbling = false;
     if (this.sx > 0) this.spawnHead(0.2, -15, 100, 20); // [Head Right]
     else this.spawnHead(-0.2, 20, 80, -20); // [Head Left]
@@ -257,7 +280,7 @@ export class HeroDeath {
   private flingNail() {
     const sp = rand(18, 22), a = rand(50, 130) * DEG;
     // Rigidbody2D gravity 0.8 ("Initialise" re-sets it), angular drag 2, ObjectBounce 0.3
-    const c = new Corpse("nail", this.x, this.y, 0.3, 0.8, 2, 0.3, NAIL_INERTIA);
+    const c = new Corpse("nail", this.x, this.y, 0.8, 2, 0.3);
     c.body.vx = sp * Math.cos(a);
     c.body.vy = sp * Math.sin(a);
     c.rot = Math.floor(Math.random() * 360); // SpinSelf.Start
@@ -267,7 +290,7 @@ export class HeroDeath {
   /** CreateObject Corpse Head at (±0.2, −0.02), Rotate, SetVelocityAsAngle (speed 15), AddTorque2d. */
   private spawnHead(dx: number, rot: number, angle: number, torque: number) {
     // Rigidbody2D gravity 1.5, angular drag 0.5; ObjectBounce 0.5; tk2dSprite clip "Death Head Normal"
-    const c = new Corpse("head", this.x + dx, this.y - 0.02, 0.8, 1.5, 0.5, 0.5, HEAD_INERTIA);
+    const c = new Corpse("head", this.x + dx, this.y - 0.02, 1.5, 0.5, 0.5);
     c.rot = rot;
     c.body.vx = 15 * Math.cos(angle * DEG);
     c.body.vy = 15 * Math.sin(angle * DEG);
@@ -303,13 +326,12 @@ export class HeroDeath {
     if (c.pendingTorque) {
       c.av += ((c.pendingTorque / c.inertia) * FIXED_DT) / DEG; // ForceMode2D.Force over one step
       c.pendingTorque = 0;
+      c.body.rigid!.wake();
     }
     const vx0 = b.vx, vy0 = b.vy;
     const speed = Math.hypot(vx0, vy0);
-    const { enter, stay } = b.step(this.env.world, FIXED_DT);
-    c.rot += c.av * FIXED_DT;
-    c.av *= 1 / (1 + FIXED_DT * c.angularDamping);
-    let bounced = false;
+    // the solver handles rotation, angular drag, contact torque and friction (the corpse rolls, tips and settles)
+    const { enter } = b.step(this.env.world, FIXED_DT);
     for (const e of enter) {
       // ObjectBounce.OnCollisionEnter2D: reflect the travel direction, speed · bounceFactor · U(0.8, 1.2)
       if (c.bouncing && speed > 1) {
@@ -318,7 +340,6 @@ export class HeroDeath {
         const k = speed * c.bounceFactor * rand(0.8, 1.2);
         b.vx = (dx - 2 * dot * n.x) * k;
         b.vy = (dy - 2 * dot * n.y) * k;
-        bounced = true;
       }
       if (c.kind === "head" && !c.collided) {
         // "Corpse Head Control" Detect → Chip: "Death Head Cracked", skull_chip1 ×1 + skull_chip2 ×2 (speed 10–20, angle 20–160)
@@ -343,23 +364,11 @@ export class HeroDeath {
         }
       }
     }
-    c.grounded = [...enter, ...stay].some((e) => e.normal.y > 0.5);
-    if (c.grounded && !bounced) {
-      // sliding friction (Box2D Coulomb friction, μ = 0.2) and rolling / settling (approximation of polygon contact)
-      const dv = FRICTION * 60 * b.gravityScale * FIXED_DT;
-      b.vx = Math.abs(b.vx) <= dv ? 0 : b.vx - Math.sign(b.vx) * dv;
-      if (c.kind === "head") c.av = (-b.vx / 0.45) / DEG;
-      else {
-        const target = Math.round(c.rot / 180) * 180;
-        c.av *= 0.7;
-        c.rot += (target - c.rot) * 0.2;
-      }
-    }
   }
 
   private spawnChip(kind: "chip1" | "chip2", x: number, y: number) {
     // skull_chip: Rigidbody2D gravity 1, angular drag 0.05, ObjectBounce 0.5
-    const c = new Corpse(kind, x, y, 0.15, 1, 0.05, 0.5, 0.004);
+    const c = new Corpse(kind, x, y, 1, 0.05, 0.5);
     const sp = rand(10, 20), a = rand(20, 160) * DEG;
     c.body.vx = sp * Math.cos(a);
     c.body.vy = sp * Math.sin(a);
@@ -373,65 +382,8 @@ export class HeroDeath {
   update(dt: number) {
     if (this.rumbling) this.env.cameraShake(0.12, 0.1); // CameraShake "RumblingMed"
     this.crackT += dt;
-    // Particle Wave (local (0, −0.43)): playOnAwake, 0.13 s at 3000/s, circle r 1.2 outward, speed 7–40,
-    // life 0.7–1.25, force +y 2–10, limit velocity 0 (dampen 0.1), size 1 shrinking. Emission thinned 3× (subtle).
-    if (this.waveT < 0.13) {
-      this.waveT += dt;
-      this.waveAcc += dt * 1000;
-      for (; this.waveAcc >= 1; this.waveAcc--) {
-        const a = Math.random() * Math.PI * 2, r = 1.2 * Math.sqrt(Math.random()), sp = rand(7, 40);
-        this.parts.push({
-          x: this.x + Math.cos(a) * r, y: this.y - 0.43 + Math.sin(a) * r, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
-          ax: 0, ay: rand(2, 10), life: 0, max: rand(0.7, 1.25), size: 1, rot: 0, spin: 0,
-          tex: "particle_01", tile: 0, curve: "wave", dampen: 0.1, layer: "over",
-        });
-      }
-    }
-    // Shade Particles (local (−0.16, −0.84)): playOnAwake, 1.5 s at 40/s, circle r 0.46, speed 0, life 1–2,
-    // size 0.25–1 × curve, force +y 0–0.5.
-    if (this.shadeT < 1.5) {
-      this.shadeT += dt;
-      this.shadeAcc += dt * 40;
-      for (; this.shadeAcc >= 1; this.shadeAcc--) {
-        const a = Math.random() * Math.PI * 2, r = 0.46 * Math.sqrt(Math.random());
-        this.parts.push({
-          x: this.x - 0.16 * this.sx + Math.cos(a) * r, y: this.y - 0.84 + Math.sin(a) * r, vx: 0, vy: 0,
-          ax: 0, ay: rand(0, 0.5), life: 0, max: rand(1, 2), size: rand(0.25, 1), rot: 0, spin: 0,
-          tex: "particle_01", tile: 0, curve: "shade", dampen: 0, layer: "default",
-        });
-      }
-    }
-    // Ash L / Ash R: 30/s each while playing, circle arc 80° (rotated −37.8° / 135°, mirrored with the Knight),
-    // speed 20–30, life 5, gravity modifier 2, size 0.75–1 (× 0.76 transform scale), Particles_ash 1×3 sheet.
-    if (this.ash) {
-      this.ashAcc += dt * 30;
-      for (; this.ashAcc >= 1; this.ashAcc--) {
-        for (const [lx, ly, base] of [[-0.04, -0.52, -37.8], [-0.31, -0.57, 135]] as const) {
-          const b0 = this.sx > 0 ? base : -base - 80;
-          const a = (b0 + Math.random() * 80) * DEG, sp = rand(20, 30);
-          this.parts.push({
-            x: this.x + lx * this.sx + Math.cos(a) * 0.76, y: this.y + ly + Math.sin(a) * 0.76,
-            vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ax: 0, ay: -9.81 * 2, life: 0, max: 5,
-            size: rand(0.75, 1) * 0.76, rot: Math.random() * Math.PI * 2, spin: rand(-1.745, 1.745),
-            tex: "particles_ash", tile: Math.floor(Math.random() * 3), curve: "none", dampen: 0, layer: "default",
-          });
-        }
-      }
-    }
-    for (const p of this.parts) {
-      p.life += dt;
-      p.vx += p.ax * dt;
-      p.vy += p.ay * dt;
-      if (p.dampen) {
-        const k = Math.pow(1 - p.dampen, dt * 60);
-        p.vx *= k;
-        p.vy *= k;
-      }
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.rot += p.spin * dt;
-    }
-    this.parts = this.parts.filter((p) => p.life < p.max);
+    // ParticleSystems (Particle Wave and Shade Particles play on awake; Ash L/R from the FSM)
+    this.pw?.update(dt);
   }
 
   /** LateUpdate: tk2d animators (scaled dt). */
@@ -466,7 +418,6 @@ export class HeroDeath {
       draw: (v: View) => {
         v.setDepth(0.004);
         const ctx = v.ctx;
-        this.drawParts(ctx, "default");
         if (this.visible) lib.draw(ctx, this.anim.spriteFrame, this.x, this.y, this.sx, 1);
         if (this.shade && assets.shade) assets.shade.draw(ctx, this.shade.spriteFrame, this.x - 0.1436 * this.sx, this.y + 0.201, this.sx, 1);
         for (const c of this.corpses) {
@@ -486,7 +437,6 @@ export class HeroDeath {
       sortLayer: this.env.overLayer, order: 0, z: 0.004,
       draw: (v: View) => {
         v.setDepth(0.004);
-        this.drawParts(v.ctx, "over");
         const t = this.crackT;
         if (t < 1 / 3) {
           const i = t < 0.083333 ? 0 : t < 0.166667 ? 1 : t < 0.25 ? 2 : 3;
@@ -495,29 +445,8 @@ export class HeroDeath {
         }
       },
     });
+    if (this.pw) for (const d of this.pw.drawables()) out.push(d);
     return out;
-  }
-
-  private drawParts(ctx: CanvasRenderingContext2D, layer: Part["layer"]) {
-    const S = assets.sprites;
-    for (const p of this.parts) {
-      if (p.layer !== layer) continue;
-      const s = p.size * sizeCurve(p.curve, p.life / p.max);
-      if (s <= 0) continue;
-      const tex = S[p.tex];
-      if (!tex) continue;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      if (p.rot) ctx.rotate(p.rot);
-      ctx.scale(1, -1);
-      if (p.tex === "particles_ash") {
-        const th = tex.m.h / 3;
-        ctx.drawImage(tex.img, 0, p.tile * th, tex.m.w, th, -s / 2, -s / 2, s, s);
-      } else {
-        ctx.drawImage(tex.img, -s / 2, -s / 2, s, s);
-      }
-      ctx.restore();
-    }
   }
 
   /** For tests/tools: where the head ended up, etc. */

@@ -829,6 +829,12 @@ def export_icons(out):
         json.dump({"name": journal.get("NAME_BIGFLY"), "description": journal.get("DESC_BIGFLY"),
                    "hunterNotes": journal.get("NOTE_BIGFLY"), "portrait": "icons/journal/gruz_mother_portrait.png",
                    "listIcon": "icons/journal/gruz_mother_list_icon.png"}, fh, indent=1, ensure_ascii=False)
+    save_sprite("bestiary_false-knight_f", os.path.join(jd, "false_knight_portrait.png"))
+    save_sprite("bestiary_false-knight_s", os.path.join(jd, "false_knight_list_icon.png"))
+    with open(os.path.join(jd, "false_knight.json"), "w", encoding="utf-8") as fh:
+        json.dump({"name": journal.get("NAME_FALSEKNIGHT"), "description": journal.get("DESC_FALSEKNIGHT"),
+                   "hunterNotes": journal.get("NOTE_FALSEKNIGHT"), "portrait": "icons/journal/false_knight_portrait.png",
+                   "listIcon": "icons/journal/false_knight_list_icon.png"}, fh, indent=1, ensure_ascii=False)
 
 
 def export_text(out):

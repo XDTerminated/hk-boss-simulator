@@ -79,6 +79,32 @@
         document.body.append(grid);
         app.fight = null;
       }
+      // until:GO/FSM/State[/maxFrames] — advance until an FSM reaches a state
+      if (kind === "until") {
+        const [go, fsm, state, max] = arg.split("/");
+        const w = f.enemies[0];
+        for (let i = 0; i < Number(max || 3600); i++) {
+          if (w.graph.findByName(go)?.fsm(fsm)?.stateName === state) break;
+          f.advance(1);
+        }
+      }
+      // hit:GO[/damage] — a nail hit on that object's HealthManager
+      if (kind === "hit") {
+        const [name, dmg] = arg.split("/");
+        const t = f.enemies[0].graph.findByName(name);
+        t?.health?.Hit({ source: { x: t.x - 2, y: t.y }, attackType: 0, circleDirection: false, damageDealt: Number(dmg || 13), direction: 0, ignoreInvulnerable: false, magnitudeMultiplier: 1, multiplier: 1 });
+      }
+      // hits:GO/count/frames — repeated nail hits spaced by frames
+      if (kind === "hits") {
+        const [name, n, gap] = arg.split("/");
+        for (let i = 0; i < Number(n); i++) {
+          const t = f.enemies[0].graph.findByName(name);
+          t?.health?.Hit({ source: { x: t.x - 2, y: t.y }, attackType: 0, circleDirection: false, damageDealt: 13, direction: 0, ignoreInvulnerable: false, magnitudeMultiplier: 1, multiplier: 1 });
+          f.advance(Number(gap || 14));
+        }
+      }
+      if (kind === "god") f.hero.playerData.health = f.hero.playerData.maxHealth ?? 5;
+      if (kind === "hitbox") f.debug.hitboxes = true;
       if (kind === "tp") { const [x, y] = arg.split("/").map(Number); f.hero.body.x = f.hero.body.prevX = x; f.hero.body.y = f.hero.body.prevY = y; }
     }
   });

@@ -28,6 +28,9 @@ const execStack: Fsm[] = [];
 const executingFsm = () => execStack[execStack.length - 1] ?? null;
 /** FsmEventData.SentByFsm (static in PlayMaker). */
 let sentByFsm: Fsm | null = null;
+/** Fsm.EventData.SentByFsm as an action sees it (stays set after the event, like PlayMaker's static EventData). */
+let eventDataSentBy: Fsm | null = null;
+export const lastEventSender = () => eventDataSentBy;
 
 // ------------------------------------------------------------------ actions
 
@@ -132,7 +135,7 @@ export class FsmStateRt {
     for (const a of data.actions) {
       const short = a.type.split(".").pop()!;
       const Ctor = ACTIONS.get(short);
-      if (!Ctor && !warned.has(short)) {
+      if (!Ctor && a.enabled !== false && !warned.has(short)) {
         warned.add(short);
         console.warn(`[fsm] action not implemented: ${short} (${fsm.go.name}/${fsm.name}/${data.name})`);
       }
@@ -441,6 +444,7 @@ export class Fsm {
     if (!this.active || !name) return;
     if (!this.started) this.start();
     if (!this.active || !this.activeState) return;
+    eventDataSentBy = sentByFsm;
     execStack.push(this);
     try {
       if (this.activeState.onEvent(name)) return;

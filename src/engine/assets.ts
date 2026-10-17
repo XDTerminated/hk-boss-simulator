@@ -1,3 +1,5 @@
+import { prewarmForCanvas } from "../render/prewarm";
+
 // Asset URL base (empty in the browser; tests set globalThis.__ASSET_BASE__ to the dev server).
 export function assetUrl(path: string) {
   const base = (globalThis as { __ASSET_BASE__?: string }).__ASSET_BASE__ ?? "";
@@ -21,6 +23,8 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
     }).then(async (img) => {
       // decode off the main thread now rather than on first draw (avoids a hitch when it first appears)
       try { await img.decode(); } catch { /* already decoded */ }
+      // and for Canvas2D, whose first draw of an image would otherwise decode it mid-fight (render/prewarm.ts)
+      await prewarmForCanvas(img);
       return img;
     });
     p.catch(() => images.delete(src));

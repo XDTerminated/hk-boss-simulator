@@ -74,12 +74,18 @@ export function sortDrawables(list: Drawable[]) {
   list.sort(compareDrawables);
 }
 
-/** Merge two lists already sorted by compareDrawables; on ties `a` (static scenery) comes first, like a stable sort. */
-export function mergeDrawables(a: Drawable[], b: Drawable[]): Drawable[] {
-  const out: Drawable[] = new Array(a.length + b.length);
+/**
+ * Merge two lists already sorted by compareDrawables, on ties `a` (static scenery) first like a stable sort, into a
+ * reused array (no allocation once it has grown): writes the merge into `out`, sets `fromA[i]` to 1 when out[i]
+ * came from `a`, and returns the merged length (`out` may be longer; entries past it are stale).
+ */
+export function mergeDrawablesInto(out: Drawable[], fromA: Uint8Array, a: readonly Drawable[], b: readonly Drawable[]): number {
   let i = 0, j = 0, k = 0;
-  while (i < a.length && j < b.length) out[k++] = compareDrawables(a[i], b[j]) <= 0 ? a[i++] : b[j++];
-  while (i < a.length) out[k++] = a[i++];
-  while (j < b.length) out[k++] = b[j++];
-  return out;
+  while (i < a.length && j < b.length) {
+    if (compareDrawables(a[i], b[j]) <= 0) { fromA[k] = 1; out[k++] = a[i++]; }
+    else { fromA[k] = 0; out[k++] = b[j++]; }
+  }
+  while (i < a.length) { fromA[k] = 1; out[k++] = a[i++]; }
+  while (j < b.length) { fromA[k] = 0; out[k++] = b[j++]; }
+  return k;
 }

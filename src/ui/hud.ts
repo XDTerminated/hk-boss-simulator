@@ -3,6 +3,7 @@
 // HUD-camera units: orthographic size 8.7107, anchored top-left, +y up.
 import { assetUrl, loadImage } from "../engine/assets";
 import type { Fight } from "../game/fight";
+import { drawAreaTitle, loadAreaTitle } from "./areaTitle";
 
 interface StaticMeta { file: string; ox: number; oy: number; ppu: number; w: number; h: number }
 
@@ -27,6 +28,7 @@ export class Hud {
   private liquidTint = 1;
 
   async load() {
+    void loadAreaTitle();
     try {
       const res = await fetch(assetUrl("/extracted/ui/hud/hud.json"));
       if (!res.ok) return;
@@ -138,8 +140,12 @@ export class Hud {
     this.lastHealth = pd.health;
     const ms = d.health.maskScale[0];
     const total = pd.maxHealth + pd.healthBlue;
-    for (let i = 0; i < total && i < d.health.positions.length; i++) {
-      const [x, y] = d.health.positions[i];
+    const pos = d.health.positions;
+    for (let i = 0; i < total; i++) {
+      // the HUD prefab places 11 masks; more (lifeblood, Joni's) continue the row at the same spacing
+      const last = pos.length - 1;
+      const step = last > 0 ? pos[last][0] - pos[last - 1][0] : 0.94;
+      const [x, y] = i <= last ? pos[i] : [pos[last][0] + (i - last) * step, pos[last][1]];
       if (i >= pd.maxHealth) drawStatic("health_blue", x, y, ms);
       else if (i < pd.health) drawStatic("health_full", x, y, ms);
       else drawStatic("health_empty", x, y, ms, 0.9);
@@ -150,5 +156,7 @@ export class Hud {
         ctx.globalCompositeOperation = "source-over";
       }
     }
+    // HudCamera/Area Title Holder/Area Title (boss title card)
+    drawAreaTitle(ctx, f, vp);
   }
 }
