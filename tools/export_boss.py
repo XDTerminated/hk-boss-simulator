@@ -54,7 +54,7 @@ BOSSES = {
 SKIP_SCRIPTS = {"PlayMakerFSM", "tk2dSprite", "tk2dSpriteAnimator", "PlayMakerFixedUpdate", "PlayMakerCollisionEnter2D",
                 "PlayMakerUnity2DProxy", "PersistentBoolItem"}
 # prefabs with their own port (render/effects.ts, render/fx.ts, heroDeath…) or that only make sound
-KNOWN = re.compile(r"^(Audio Player|Geo |Particle Rock|Spatter|Slam Effect|Hero|Knight|Strike Nail|Slash Impact|Nail|Fireball|Sharp Shadow"
+KNOWN = re.compile(r"^(Audio Player|Geo |Particle Rock|Spatter|Slam Effect|Hero|Knight|Strike Nail|Slash Impact|Nail(?! Clash)|Fireball|Sharp Shadow"
                    r"|Journal Update Msg|Arrow Prompt|dream_essence|Corpse Splat|Dream Impact|Block Hit|Hit (Crack|Flash|Puff)|Death (Wave|Puff|Explode)|Dust (Hit|Land)|Blood)")
 
 

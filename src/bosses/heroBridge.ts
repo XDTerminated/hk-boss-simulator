@@ -14,6 +14,10 @@ export function bridgeHero(fight: Fight, w: FsmWorld) {
   const calls: Record<string, (arg?: unknown) => unknown> = {
     RecoilRight: () => h.recoilRight(),
     RecoilLeft: () => h.recoilLeft(),
+    RecoilDown: () => h.recoilDown(),
+    Bounce: () => h.bounce(),
+    NailParry: () => h.NailParry(),
+    NailParryRecover: () => h.NailParryRecover(),
     RelinquishControl: () => h.RelinquishControl(),
     RegainControl: () => h.RegainControl(),
     StopAnimationControl: () => void (ac.override ??= ac.animator.currentClip?.name ?? "Idle"),

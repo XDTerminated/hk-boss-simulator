@@ -67,6 +67,7 @@ export class GO {
   readonly flash = new SpriteFlash();
   color: [number, number, number, number] = [1, 1, 1, 1];
   spriteScaleX = 1;
+  spriteScaleY = 1;
   /** SpriteRenderer art (barrels, floor pieces…); drawn when there is no tk2d animator. */
   sprite: StaticSprite | null = null;
   /** tk2dSprite boxCollider2D driven by the shown sprite (tk2dBaseSprite.UpdateCollider), by library frame. */
@@ -143,7 +144,7 @@ export class GO {
   /** Objects currently inside this trigger. */
   triggerContacts = new Set<GO>();
   /** Recoil component (enemy knockback when hit). */
-  recoil: { speedBase: number; duration: number; state: 0 | 1; dir: number; speed: number; time: number; sweeping: boolean } | null = null;
+  recoil: { speedBase: number; duration: number; state: 0 | 1; dir: number; speed: number; time: number; sweeping: boolean; preventUp?: boolean } | null = null;
   /** EnemyDreamnailReaction: convoTitle and convoAmount. */
   dream: { title: string; amount: number } | null = null;
   recoilBy: ((dir: number, magnitude: number) => void) | undefined = undefined;
@@ -454,6 +455,12 @@ export class GO {
   sendEvent(name: string, sentBy: Fsm | null = null) {
     for (const h of this.nativeEvents) h(name);
     for (const f of [...this.fsms]) f.processEventFrom(name, sentBy);
+  }
+
+  /** SendEventToGameObject(…, isRecursive): this object's FSMs, then every child's. */
+  sendEventRecursive(name: string) {
+    this.sendEvent(name);
+    for (const c of [...this.children]) if (c.activeInHierarchy) c.sendEventRecursive(name);
   }
 
   find(childName: string): GO | null {

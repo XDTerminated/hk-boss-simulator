@@ -1,7 +1,7 @@
 // Port of NailSlash.cs: one per slash GameObject under Knight/Attacks.
 import { type Collider, Layer, type Vec2 } from "../engine/physics";
 import { SpriteAnimator, type SpriteLibrary } from "../engine/tk2d";
-import type { SlashDef } from "./constants";
+import { CLASH_TINK, type SlashDef } from "./constants";
 import type { HeroController } from "./heroController";
 
 export class NailSlash {
@@ -81,9 +81,14 @@ export class NailSlash {
     return this.hero.body.scaleX * this.scale.x;
   }
 
-  worldPoly(): Vec2[] {
+  worldPoly(pts = this.def.poly): Vec2[] {
     const p = this.worldPos(), sx = this.worldScaleX(), sy = this.scale.y;
-    return this.def.poly.map((v) => ({ x: p.x + sx * v.x, y: p.y + sy * v.y }));
+    return pts.map((v) => ({ x: p.x + sx * v.x, y: p.y + sy * v.y }));
+  }
+
+  /** The "Clash Tink" child's collider: on and off together with the slash's own. */
+  clashPoly(): Vec2[] {
+    return this.worldPoly(CLASH_TINK[this.def.name]);
   }
 
   /** OnTriggerEnter2D / OnTriggerStay2D (both route here). */

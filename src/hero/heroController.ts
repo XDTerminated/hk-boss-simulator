@@ -1454,6 +1454,17 @@ export class HeroController {
 
   // ------------------------------------------------------- nail recoil
 
+  /** HeroController.NailParry: 0.25 s of safety from enemies after the nail meets a blade. */
+  NailParry() {
+    this.parryInvulnTimer = HC.INVUL_TIME_PARRY;
+  }
+
+  NailParryRecover() {
+    this.attackDuration = 0;
+    this.attack_cooldown = 0;
+    this.CancelAttack();
+  }
+
   bounce() {
     const cState = this.cState;
     if (!cState.bouncing && !cState.shroomBouncing && !this.controlReqlinquished) {

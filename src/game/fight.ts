@@ -82,6 +82,8 @@ export interface Arena {
   backgroundColor?: string;
   /** Spikes of the room (DamageHero with a hazard type), and the HazardRespawnMarker they send the Knight back to. */
   hazards?: Collider[];
+  /** The nail met a hazard (TinkEffect): where it was and which way it swung. */
+  hazardTink?(c: Collider, at: Vec2, direction: number): void;
   hazardRespawn?: { x: number; y: number; faceRight: boolean };
 }
 
@@ -153,6 +155,7 @@ export class Fight {
   private timeSlowedCount = 0;
   /** CameraParent "CameraShake" FSM. */
   readonly shake = new CameraShake();
+  private hazardContacts = new Set<string>();
   private slashHits = new Map<NailSlash, Set<Collider>>();
   private trace: { x: number; y: number; kind: string }[] = [];
   private fps = 60;
@@ -652,6 +655,23 @@ export class Fight {
         }
       }
     }
+
+    // the nail on spikes: a down slash bounces off them (layer Attack), and their TinkEffects answer each new contact
+    const touching = new Set<string>();
+    for (const c of this.arena.hazards ?? []) {
+      const meet = (key: string, at: Vec2, direction: number) => {
+        const k = `${key} ${c.box.x0}`;
+        touching.add(k);
+        if (!this.hazardContacts.has(k)) this.arena.hazardTink?.(c, at, direction);
+      };
+      for (const s of Object.values(hero.slashes)) {
+        if (!s.polyEnabled || !colliderOverlapsPoly(c, s.worldPoly())) continue;
+        s.onTrigger(c);
+        meet(s.def.name, s.worldPos(), s.slashAngle);
+      }
+      for (const h of this.stepHits) if (h.tag === "Nail Attack" && h.key && h.damage > 0 && colliderOverlapsPoly(c, h.poly)) meet(h.key, h.source, h.direction);
+    }
+    this.hazardContacts = touching;
 
     // Sharp Shadow: "Set Sharp Shadow Damage" = nailDamage (×1.5 rounded with Dashmaster), attackType SharpShadow
     if (hero.sharpShadowActive) {

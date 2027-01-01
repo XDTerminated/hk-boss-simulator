@@ -1146,7 +1146,8 @@ registerAction("BoolFlip", class extends Action {
 registerAction("CallMethodProper", class extends Action {
   onEnter() {
     const args = (this.params.parameters as FsmParam[] | undefined) ?? [];
-    const f = this.ownerTarget()?.messages.get(this.get<string>("methodName") ?? "");
+    const go = this.ownerTarget(), name = this.get<string>("methodName") ?? "", f = go?.messages.get(name);
+    if (go && !f) unhandled(name, go);
     if (f) this.set("storeResult", f(args.length ? this.fsm.read(args[0]) : undefined));
     this.finish();
   }
@@ -1512,7 +1513,14 @@ registerAction("SendHealthManagerDeathEvent", class extends Action {
 });
 
 /** SpriteFlash methods reachable by SendMessage (they also flash active child SpriteFlashes: SendToChildren). */
-const FLASH_MESSAGES = new Set(["flashInfected", "flashArmoured", "flashDung", "flashDungQuick", "flashSporeQuick", "flashWhiteQuick", "flashInfectedLong", "flashSoulGet", "flashShadeGet", "flashWhiteLong", "flashFocusHeal", "flashFocusGet", "flashHealBlue"]);
+const FLASH_MESSAGES = new Set(["flashInfected", "flashArmoured", "flashDung", "flashDungQuick", "flashSporeQuick", "flashWhiteQuick", "flashInfectedLong", "flashSoulGet", "flashShadeGet", "flashWhiteLong", "flashFocusHeal", "flashFocusGet", "flashHealBlue", "FlashingSuperDash"]);
+/** Calls with nothing to do here: story records, achievements. */
+const NO_EFFECT = new Set(["StoryRecord_defeated", "AwardAchievement"]);
+const unhandled = (fn: string, go: GO) => {
+  if (NO_EFFECT.has(fn)) return;
+  NO_EFFECT.add(fn);
+  console.warn(`[fsm] no handler for ${fn} on ${go.name}`);
+};
 
 registerAction("SendMessage", class extends Action {
   onEnter() {
@@ -1524,6 +1532,8 @@ registerAction("SendMessage", class extends Action {
       const handler = go.messages.get(fn);
       if (handler) handler(arg);
       else if (FLASH_MESSAGES.has(fn)) go.flash.play(fn);
+      else if (fn === "CancelFlash") go.flash.cancel();
+      else if (this.raw<number>("delivery") !== 2) unhandled(fn, go);
       // BroadcastMessage also reaches children
       if (this.raw<number>("delivery") === 2) {
         const rec = (g: GO) => {

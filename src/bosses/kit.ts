@@ -19,7 +19,8 @@ import { bridgeHero } from "./heroBridge";
 import type { BossBuildContext } from "./registry";
 import { sceneCamera } from "./sceneArena";
 import { loadSpriteColliders } from "./spriteColliders";
-import { tinkEffect } from "./tink";
+import { Time } from "../engine/time";
+import { tink, tinkEffect } from "./tink";
 
 // ------------------------------------------------------------------------------------------------ exported data
 
@@ -154,6 +155,7 @@ export async function buildBoss(cfg: BossConfig, ctx: BossBuildContext): Promise
 
   let fw: FsmWorld | null = null;
   let effects: Effects | null = null;
+  const nextTink = new Map<object, number>();
   return {
     name: cfg.name,
     world: scene.world,
@@ -168,6 +170,12 @@ export async function buildBoss(cfg: BossConfig, ctx: BossBuildContext): Promise
       box: { x0: c.rect![0], y0: c.rect![1], x1: c.rect![0] + c.rect![2], y1: c.rect![1] + c.rect![3] },
     })),
     hazardRespawn: cfg.hazards?.respawn,
+    hazardTink(c, at, direction) {
+      if (!fw || Time.time < (nextTink.get(c) ?? 0)) return;
+      nextTink.set(c, Time.time + 0.25);
+      fw.fight.shake.event("EnemyKillShake");
+      for (let i = 0; i < 2; i++) tink(c.box, at, direction, fw.fight); // (each spike object carries TinkEffect twice)
+    },
     start(fight: Fight) {
       effects = new Effects(fight, a.particles);
       const kit = new Kit(fight, a, effects, cfg);
@@ -192,8 +200,10 @@ const ported = new Set([
   // handled elsewhere, without effect here, or only data for other components
   "SpriteFlash", "NonBouncer", "NonThunker", "NonSlider", "PersonalObjectPool", "ExtraDamageable", "PlayMakerCollisionEnter2D", "PlayMakerCollisionStay2D",
   "PlayMakerTriggerStay", "ParticleSystemAutoRecycle", "ParticleSystemAutoDestroy", "SetParticleScale", "KeepWorldScalePositive", "HeroLight",
-  "AutoRecycleSelf", "TriggerEnterEvent", "CollisionEnterEvent",
+  "VibrationPlayer", "AutoRecycleSelf", "TriggerEnterEvent", "CollisionEnterEvent",
 ]);
+/** GetComponent finds the first one (each Mantis Lord carries some of these twice). */
+const FIRST_ONLY = new Set(["HealthManager", "Recoil", "EnemyDreamnailReaction"]);
 const reported = new Set<string>();
 
 export class Kit {
@@ -275,7 +285,14 @@ export class Kit {
         return null;
     }
     // a prefab that is nothing but ParticleSystems runs in the particle engine
-    if (!n || (n.ps && !n.fsm && !n.rb)) return this.fx.spawn(name, pos, rot, z, euler);
+    if (!n || (n.ps && !n.fsm && !n.rb)) {
+      const go = this.fx.spawn(name, pos, rot, z, euler);
+      if (!go && this.fx.pw && !reported.has(name)) {
+        reported.add(name);
+        console.warn(`[kit] prefab not shown: ${name}`);
+      }
+      return go;
+    }
     const t = this.tree(n, null, n.id, "", new Map());
     t.go.rot = rot;
     t.go.lz = z;
@@ -342,7 +359,7 @@ export class Kit {
     return {
       go,
       start: () => {
-        for (const m of made) for (const [name, list] of Object.entries(m.n.mb ?? {})) for (const f of list) this.component(m.go, m.n, name, f);
+        for (const m of made) for (const [name, list] of Object.entries(m.n.mb ?? {})) for (const f of FIRST_ONLY.has(name) ? list.slice(0, 1) : list) this.component(m.go, m.n, name, f);
         for (const m of made) for (const id of m.n.fsm ?? []) if (this.a.fsm[id]) this.w.addFsm(m.go, bindRefs(this.a.fsm[id], ids));
         for (const m of made) if (m.go.activeInHierarchy) m.go.onEnable?.();
       },
@@ -389,7 +406,7 @@ export class Kit {
       if (n.tk.clip) go.anim!.play(n.tk.clip);
       if (!n.tk.auto) go.anim!.stop();
       go.color = n.tk.color as [number, number, number, number];
-      go.spriteScaleX = n.tk.scale[0];
+      [go.spriteScaleX, go.spriteScaleY] = n.tk.scale;
     } else if (n.sr?.sprite) {
       go.sprite = a.sprites[n.sr.sprite] ?? null;
       go.color = n.sr.color as [number, number, number, number];
@@ -422,7 +439,7 @@ export class Kit {
     go.setPosition(x, y);
     go.body!.kinematic = rb.type === 1;
     const c = n.col?.find((k) => !k.trig);
-    go.body!.friction = c?.f ?? 0.4; // (no material: Physics2D's default, friction 0.4)
+    go.body!.friction = c?.f ?? 0; // (no material: the game's default, FrictionlessSurface)
     if (!(rb.con & 4) && c) go.enableRotation({ polys: go.rigidPolys ?? undefined, angularDamping: rb.adrag });
   }
 
@@ -457,7 +474,7 @@ export class Kit {
         go.damageHero = { amount: f.enabled === false ? 0 : f.damageDealt, hazardType: f.hazardType, shadowDashHazard: !!f.shadowDashHazard };
         break;
       case "Recoil":
-        go.recoil = { speedBase: f.recoilSpeedBase, duration: f.recoilDuration, state: 0, dir: 0, speed: 0, time: 0, sweeping: false };
+        go.recoil = { speedBase: f.recoilSpeedBase, duration: f.recoilDuration, state: 0, dir: 0, speed: 0, time: 0, sweeping: false, preventUp: !!f.preventRecoilUp };
         break;
       case "EnemyDreamnailReaction":
         go.dream = { title: f.convoTitle, amount: f.convoAmount };
@@ -529,6 +546,9 @@ export class Kit {
           if (name === "RecycleAfter2dtkAnimation") go.recycle();
           else go.setActive(false);
         });
+        break;
+      case "RandomRotation":
+        hook(go, "onEnable", () => (go.rot = rnd(0, 360)));
         break;
       case "RandomScale":
         hook(go, "onEnable", () => (go.sx = go.sy = rnd(f.minScale, f.maxScale)));
@@ -711,6 +731,7 @@ export class Kit {
       effectOrigin: { x: f.effectOrigin[0], y: f.effectOrigin[1] },
       hitEffects: effects === "EnemyHitEffectsUninfected" ? (_h: HitInstance, dir: number) => {
         // EnemyHitEffectsUninfected.RecieveHitEffect
+        if (e!.sendDamageFlashEvent) go.sendEventRecursive("DAMAGE FLASH");
         const c = e!.enemyDamage;
         fight.sfx(refName(c.Clip), c.Volume, rnd(c.PitchMin, c.PitchMax), at());
         go.flash.play("flashFocusHeal");
@@ -719,10 +740,12 @@ export class Kit {
         const mid = [0, 90, 180, 270][dir] ?? 0;
         this.ghosts(p, 20, 35, mid - 40, mid + 40, rndInt(2, 3), 10, rndInt(2, 3));
       } : undefined,
-      onHit: effects === "InfectedEnemyEffects" ? (_h, dir) =>
-        fx.infectedHit({ x: go.x + eo[0], y: go.y + eo[1] }, dir, { x: go.x, y: go.y }, go.z, refName(e!.hitPuffPrefab)) : undefined,
+      onHit: effects === "InfectedEnemyEffects" ? (_h, dir) => {
+        go.sendEventRecursive("DAMAGE FLASH");
+        fx.infectedHit({ x: go.x + eo[0], y: go.y + eo[1] }, dir, { x: go.x, y: go.y }, go.z, refName(e!.hitPuffPrefab));
+      } : undefined,
       onDeath: (dir, type) => {
-        const to = typeof f.sendKilledToObject === "string" ? this.ids.get(f.sendKilledToObject.split("|")[0]) : null;
+        const to = f.sendKilledToName ? this.find(f.sendKilledToName) : typeof f.sendKilledToObject === "string" ? this.ids.get(f.sendKilledToObject.split("|")[0]) : null;
         to?.sendEvent("KILLED");
         if (!d) return go.destroy();
         this.die(go, d, dk!, corpse, dir, type);
@@ -767,6 +790,11 @@ export class Kit {
       c.lz = rnd(0.008, 0.009);
       c.rot = d.rotateCorpse ? go.worldRot : 0;
       c.setPosition(x, y);
+      // killed on its side: an upright corpse is centred on the enemy's collider
+      if (!d.rotateCorpse && Math.abs(((go.worldRot % 360) + 360) % 360) >= 45) {
+        const a = go.worldBox(), b = c.worldBox();
+        if (a && b) c.setPosition(x + (a.x0 + a.x1 - b.x0 - b.x1) / 2, y + (a.y0 + a.y1 - b.y0 - b.y1) / 2);
+      }
       c.syncBodyShape();
       c.setActive(true);
       if (c.body && !c.body.kinematic) {
@@ -788,7 +816,8 @@ export class Kit {
     }
     // ---- EmitEffects
     const p = { x: go.x + d.effectOrigin[0], y: go.y + d.effectOrigin[1] }, at = { x: go.x, y: go.y, z: go.z };
-    const sound = (e: Fields) => e?.Clip && fight.sfx(refName(e.Clip), e.Volume || 1, e.PitchMax ? rnd(e.PitchMin, e.PitchMax) : 1, at);
+    // AudioEvent.SpawnAndPlayOneShot plays nothing at volume 0 (these bosses' corpses make the death sound)
+    const sound = (e: Fields) => e?.Clip && e.Volume > 0 && fight.sfx(refName(e.Clip), e.Volume, rnd(e.PitchMin, e.PitchMax), at);
     if (kind === "EnemyDeathEffectsUninfected") {
       corpse?.go.flash.play("flashFocusHeal");
       this.spawn(refName(d.uninfectedDeathPt), p, 0, go.z);

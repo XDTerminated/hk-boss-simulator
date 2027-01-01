@@ -160,7 +160,8 @@ Differences from the game that remain:
 - **Not built, because these fights don't reach them:** acid damage, essence, the Hunter's Journal message, and
   entering through a door.
 - **Newer bosses** (Hornet, Mawlek, Mantis Lords): the dust a roar kicks up around the Knight and the white flashes of a
-  spike death are not shown yet.
+  spike death are not shown yet. Their rooms' grass doesn't sway or get cut, water doesn't drip, and the breakable
+  scenery (Mawlek's entrance floor, mushrooms, poles) can't be broken.
 - The Godhome (Hall of Gods) versions of the fights.
 
 False Knight's west wall can only be broken by a Knight without spells. That is the game's rule, not a gap.

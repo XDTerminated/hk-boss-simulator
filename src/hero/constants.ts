@@ -113,6 +113,15 @@ export interface SlashDef {
   poly: { x: number; y: number }[];
 }
 
+/** PolygonCollider2D of each slash's "Clash Tink" child (layer 16, same transform): what enemy nails parry against. */
+export const CLASH_TINK: Record<string, { x: number; y: number }[]> = {
+  Slash: [{ x: -1.2709, y: 0.7414 }, { x: -1.9154, y: 0.3402 }, { x: -2.0418, y: -0.175 }, { x: -1.7475, y: -0.487 }, { x: -0.1562, y: -0.7891 }, { x: 0.2109, y: 1.0156 }],
+  AltSlash: [{ x: -1.0717, y: 1.0284 }, { x: -2.3064, y: 0.5706 }, { x: -2.6357, y: -0.0519 }, { x: -2.0884, y: -0.5914 }, { x: -0.3923, y: -0.8808 }, { x: 0.1108, y: 0.9994 }],
+  DownSlash: [{ x: 1.2783, y: 0.6066 }, { x: 1.1191, y: -0.8766 }, { x: 0.5875, y: -1.6217 }, { x: -0.4472, y: -1.6461 }, { x: -1.0696, y: -0.7313 }, { x: -1.3821, y: 0.6371 }],
+  UpSlash: [{ x: -0.4705, y: 1.4425 }, { x: 0.4715, y: 1.4634 }, { x: 1.0818, y: 0.6738 }, { x: 1.1485, y: -0.8904 }, { x: -1.2854, y: -0.866 }, { x: -1.0723, y: 0.6189 }],
+  WallSlash: [{ x: -1.3438, y: 0.7891 }, { x: -2.1875, y: 0.1016 }, { x: -1.8516, y: -0.5156 }, { x: -0.1562, y: -0.7891 }, { x: 0.2109, y: 1.0156 }],
+};
+
 /** Children of Knight/Attacks (Attacks itself sits at local 0,0). Knight art faces left at scale.x = +1. */
 export const SLASHES: Record<"Slash" | "AltSlash" | "DownSlash" | "UpSlash" | "WallSlash", SlashDef> = {
   Slash: {

@@ -18,6 +18,7 @@ import type { FsmData } from "./types";
 interface TriggerShape { go: GO; box: Box; poly: Vec2[] | null; layer: number; isTrigger: boolean; rb: GO | null }
 
 const DEG = Math.PI / 180;
+const CLASH_LAYER = 16;
 
 /** Blocker Shield/Pusher children Hit L, Hit R, Hit U: [cardinal direction, x mirror, PolygonCollider2D path]. */
 const PUSHER_SIDE = [[-2.7236, -0.9537], [-2.5512, 0.0202], [-2.4568, 0.9653], [-1.8259, 1.4407], [-0.0681, 0.9039], [-0.0384, -3.106], [-1.4822, -2.5839], [-2.3851, -1.6204]];
@@ -300,6 +301,8 @@ export class FsmWorld implements Enemy {
         gameObject: sl.def.name, name: "damages_enemy", startState: "Idle", events: [], globalTransitions: [],
         variables: { Float: { direction: 0 }, Int: { damageDealt: 0 } }, states: [{ name: "Idle", transitions: [], actions: [] }],
       }, this.graph, this.globals);
+      // its child "Clash Tink" (nail_clash_tink on the enemy's nail reads the slash through GetParent)
+      this.graph.create("Clash Tink", go).layer = CLASH_LAYER;
       this.slashProxies.set(sl, go);
     }
     return go;
@@ -347,6 +350,8 @@ export class FsmWorld implements Enemy {
       go.fsms[0].vars.get("damageDealt")!.value = pd.equipped(25) ? roundToInt(pd.nailDamage * 1.5) : pd.nailDamage;
       const poly = sl.worldPoly();
       out.push({ go, box: polyBounds(poly), poly, layer: Layer.HERO_ATTACK, isTrigger: true, rb: this.heroGO });
+      const clash = sl.clashPoly();
+      out.push({ go: go.children[0], box: polyBounds(clash), poly: clash, layer: CLASH_LAYER, isTrigger: true, rb: this.heroGO });
     }
     // spells, nail arts and beams: one object per collider, gone once the hit box is
     const live = new Set<string>();
@@ -503,6 +508,7 @@ export class FsmWorld implements Enemy {
 
   private startRecoil(go: GO, dir: number, magnitude: number) {
     const r = go.recoil!;
+    if (dir === 1 && r.preventUp) return;
     r.state = 1;
     r.dir = dir;
     r.speed = r.speedBase * magnitude;
@@ -681,7 +687,7 @@ export class FsmWorld implements Enemy {
           sortLayer: go.sortLayer, order: 0, z: go.z,
           draw: (v) => {
             v.setDepth(go.z);
-            lib.draw(v.ctx, go.anim!.spriteFrame, go.renderX(alpha), go.renderY(alpha), go.worldScaleX * go.spriteScaleX, go.worldScaleY, 1, {
+            lib.draw(v.ctx, go.anim!.spriteFrame, go.renderX(alpha), go.renderY(alpha), go.worldScaleX * go.spriteScaleX, go.worldScaleY * go.spriteScaleY, 1, {
               color: go.color,
               flash: go.flash.fx,
             }, go.worldRot * DEG);
