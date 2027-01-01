@@ -373,7 +373,8 @@ export class Body {
    * Push the box out of solids it starts inside (a collider that appeared over it, e.g. a platform turning solid).
    * Every exit of every overlapped solid is a candidate; the nearest one that leaves the box clear of all solids
    * wins, so a thin floor below is never tunnelled through. Overlaps up to DEPEN_TOL are resting contacts, not
-   * penetration. If nothing is clear, the box goes up over the highest overlapped solid.
+   * penetration. In a corner (floor and wall) the way out is a pair of one sideways and one vertical exit.
+   * If nothing is clear, the box goes up over the highest overlapped solid.
    */
   private depenetrate(world: World, solids: Collider[], hx: number, hy: number, cx: number, cy: number): [number, number] {
     const pen = (b: Box, x: number, y: number) =>
@@ -392,6 +393,10 @@ export class Body {
     for (const sd of overlapped) {
       const b = sd.box;
       exits.push([b.x0 - hx - SKIN, cy], [b.x1 + hx + SKIN, cy], [cx, b.y0 - hy - SKIN], [cx, b.y1 + hy + SKIN]);
+    }
+    if (overlapped.length > 1) {
+      const across = exits.filter((e) => e[1] === cy), along = exits.filter((e) => e[0] === cx);
+      for (const h of across) for (const v of along) exits.push([h[0], v[1]]);
     }
     exits.sort((e1, e2) => Math.abs(e1[0] - cx) + Math.abs(e1[1] - cy) - (Math.abs(e2[0] - cx) + Math.abs(e2[1] - cy)));
     const best = exits.find(([x, y]) => clear(x, y));

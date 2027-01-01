@@ -6,8 +6,8 @@ import { AUDIO_PLAYER_ACTOR, AUDIO_PLAYER_UI, heroDeathSoundSource, heroSoundSou
 import type { AudioSourceSpec } from "../engine/spatial";
 import { type Coroutine, CoroutineRunner, waitSeconds } from "../engine/coroutine";
 import type { Input } from "../engine/input";
-import { type Box, type Collider, FIXED_DT, Layer, MAX_DT, type Vec2, type World, colliderOverlapsBox, colliderOverlapsPoly } from "../engine/physics";
-import type { SpriteLibrary } from "../engine/tk2d";
+import { type Box, type Collider, FIXED_DT, GRAVITY, Layer, MAX_DT, type Vec2, type World, colliderOverlapsBox, colliderOverlapsPoly } from "../engine/physics";
+import { SpriteAnimator, type SpriteLibrary } from "../engine/tk2d";
 import { Time } from "../engine/time";
 import { roundToInt } from "../enemy/healthManager";
 import { AttackTypes, type HealthManager, type HitInstance } from "../enemy/healthManager";
@@ -80,6 +80,9 @@ export interface Arena {
   /** Optional camera override (CameraLockArea). */
   cameraTarget?(fight: Fight, hero: Vec2): Vec2;
   backgroundColor?: string;
+  /** Spikes of the room (DamageHero with a hazard type), and the HazardRespawnMarker they send the Knight back to. */
+  hazards?: Collider[];
+  hazardRespawn?: { x: number; y: number; faceRight: boolean };
 }
 
 export interface DebugOptions {
@@ -329,6 +332,7 @@ export class Fight {
     if (e === "shake") this.shake.event(data as string);
     if (e === "artCharged") this.knightFx.nailArtFlash();
     if (e === "death") this.heroDied();
+    if (e === "hazardDeath") this.co.start(this.PlayerDeadFromHazard());
     if (e === "damageEffect") {
       // Knight/Effects/Damage Effect "Knight Damage" FSM (a lethal hit goes straight to Die, without StartRecoil)
       this.shake.event("AverageShake");
@@ -382,6 +386,37 @@ export class Fight {
     yield* waitSeconds(0.8);
     // ReadyForRespawn in the game; here the fight ends and the results screen shows over the black screen.
     this.end("death");
+  }
+
+  /** Knight Spike Death: the body the spikes throw up (resources #6517). */
+  private spikeDeath: { anim: SpriteAnimator; x: number; y: number; vx: number; vy: number; g: number; sx: number } | null = null;
+
+  /** HeroController.DieFromHazard(SPIKES) with GameManager.PlayerDeadFromHazard and HazardRespawn. */
+  private *PlayerDeadFromHazard(): Coroutine {
+    const h = this.hero, at = this.arena.hazardRespawn ?? { x: this.arena.spawn.x, y: this.arena.spawn.groundY + 2, faceRight: this.arena.spawn.faceRight };
+    const anim = new SpriteAnimator(this.lib, "Spike Death Antic");
+    const body = (this.spikeDeath = { anim, x: h.body.x, y: h.body.y, vx: 0, vy: 0, g: 0, sx: h.body.scaleX });
+    this.sfx("hero_damage", 1, 1, { x: body.x, y: body.y, z: KNIGHT_Z });
+    this.freezeMomentType(1);
+    this.shake.event("AverageShake");
+    this.co.start((function* (): Coroutine {
+      yield* waitSeconds(0.3);
+      anim.play("Spike Death");
+      const a = ((80 + Math.random() * 20) * Math.PI) / 180;
+      body.vx = Math.cos(a) * 20;
+      body.vy = Math.sin(a) * 20;
+      body.g = 0.7;
+      if (body.vx) body.sx = body.vx > 0 ? -1 : 1; // FaceDirection
+    })());
+    yield;
+    this.camera.freezeInPlace(true);
+    this.blanker.fadeIn(0.75); // FadeOut(HERO_HAZARD_DEATH)
+    yield* waitSeconds(0.8);
+    this.spikeDeath = null; // HAZARD RELOAD
+    this.co.start(h.HazardRespawn(at));
+    this.camera.init(this.heroCam());
+    yield;
+    this.blanker.fadeOut(0.5, 0.1); // RESPAWN → FadeIn
   }
 
   /** Leaving the fight: release GPU resources now instead of waiting for garbage collection. */
@@ -527,6 +562,13 @@ export class Fight {
     this.fx.update(dt);
     this.prefabFx.update(dt);
     this.blanker.update(dt);
+    const sd = this.spikeDeath;
+    if (sd) {
+      sd.vy += GRAVITY * sd.g * dt;
+      sd.x += sd.vx * dt;
+      sd.y += sd.vy * dt;
+      sd.anim.update(dt);
+    }
     // LateUpdate
     hero.lateUpdate();
     hero.animCtrl.animator.update(dt);
@@ -631,6 +673,7 @@ export class Fight {
 
     // HeroBox vs damagers
     const hb = hero.heroBoxBounds();
+    for (const c of this.arena.hazards ?? []) if (colliderOverlapsBox(c, hb)) hero.CheckForDamage(c, (c.box.x0 + c.box.x1) / 2);
     for (const e of this.enemies) {
       for (const c of e.damageColliders()) {
         if (c.enabled === false || !c.damage || c.damage.amount <= 0) continue;
@@ -814,7 +857,9 @@ export class Fight {
     v.setDepth(0.004);
     const flash = hero.flash.fx;
     // Die(): renderer.enabled = false (Hero Death draws the corpse instead)
-    if (!hero.cState.dead) {
+    const sd = this.spikeDeath;
+    if (sd) this.lib.draw(v.ctx, sd.anim.spriteFrame, sd.x, sd.y, sd.sx * KNIGHT_BODY.spriteScaleX, 1, 1, {});
+    if (!hero.cState.dead && !hero.cState.hazardDeath) {
       this.lib.draw(v.ctx, hero.animCtrl.animator.spriteFrame, hx, hy, hero.body.scaleX * KNIGHT_BODY.spriteScaleX, 1, 1, {
         color: hero.spriteColor,
         flash,

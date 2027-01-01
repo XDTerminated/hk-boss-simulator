@@ -62,6 +62,8 @@ export interface FsmHost {
   cameraVar(name: string, value: unknown): void;
   areaTitle(event: string): void;
   isBossScene: boolean;
+  /** InputHandler.inputActions (ListenForUp / ListenForDown). */
+  input?(name: "up" | "down"): { wasPressed: boolean; wasReleased: boolean; isPressed: boolean };
   /** GameManager PlayerData access (PlayerDataBoolTest, SetPlayerDataBool/Int); absent = nothing stored. */
-  playerData?: { getBool(name: string): boolean; setBool(name: string, v: boolean): void; setInt(name: string, v: number): void };
+  playerData?: { getBool(name: string): boolean; getInt?(name: string): number; setBool(name: string, v: boolean): void; setInt(name: string, v: number): void };
 }

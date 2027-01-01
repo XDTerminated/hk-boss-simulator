@@ -41,6 +41,8 @@ export interface HealthManagerHooks {
   freezeMoment(type: number): void;
   /** HealthManager.sendHitTo: "HIT" sent to another object (FK's Head forwards its hits to the body). */
   sendHitTo?(): void;
+  /** STUN DAMAGE to the FSM named "Stun Control" or "Stun" on the same object. */
+  stunDamage?(): void;
 }
 
 export class HealthManager {
@@ -108,6 +110,7 @@ export class HealthManager {
     this.SubtractHealth(roundToInt(h.damageDealt * h.multiplier));
     if (this.hp > 0) {
       this.NonFatalHit(h.ignoreInvulnerable);
+      this.hooks.stunDamage?.();
     } else {
       this.Die(this.actualDirection(h), h.attackType, h.ignoreInvulnerable);
     }

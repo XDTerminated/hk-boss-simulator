@@ -835,6 +835,9 @@ def export_icons(out):
         json.dump({"name": journal.get("NAME_FALSEKNIGHT"), "description": journal.get("DESC_FALSEKNIGHT"),
                    "hunterNotes": journal.get("NOTE_FALSEKNIGHT"), "portrait": "icons/journal/false_knight_portrait.png",
                    "listIcon": "icons/journal/false_knight_list_icon.png"}, fh, indent=1, ensure_ascii=False)
+    for boss, sprite in (("hornet", "bestiary_hornet"), ("brooding_mawlek", "bestiary_mawlek_f"),
+                         ("mantis_lords", "bestiary_mantis_lords_f")):
+        save_sprite(sprite, os.path.join(jd, boss + "_portrait.png"))
 
 
 def export_text(out):

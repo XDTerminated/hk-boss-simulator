@@ -6,7 +6,7 @@ import type { AttackTypes, HitInstance } from "../enemy/healthManager";
 import type { GO } from "./gameObject";
 import { Action, lastEventSender, registerAction } from "./runtime";
 import { AlertRange, LineOfSightDetector, StopReasons, type Walker } from "./walker";
-import type { EventTargetParam, ObjRef } from "./types";
+import type { FsmParam, EventTargetParam, ObjRef } from "./types";
 
 const D2R = Math.PI / 180;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
@@ -347,21 +347,20 @@ registerAction("SetParent", class extends Action {
     const parent = this.goParam("parent");
     if (go && go.parent !== parent) {
       // Transform.parent = x keeps the world position and scale
-      const x = go.x, y = go.y, sx = go.worldScaleX * (go.ry === 180 ? -1 : 1), sy = go.worldScaleY;
+      const x = go.x, y = go.y, sx = go.worldScaleX * (go.ry === 180 ? -1 : 1), sy = go.worldScaleY, rot = go.worldRot;
       if (go.parent) go.parent.children = go.parent.children.filter((c) => c !== go);
       go.parent = null;
       if (parent) {
         parent.addChild(go);
         go.sx = sx / parent.worldScaleX;
         go.sy = sy / parent.worldScaleY;
-        go.lx = (x - parent.x) / parent.worldScaleX;
-        go.ly = (y - parent.y) / parent.worldScaleY;
+        go.rot = rot - parent.worldRot;
       } else {
-        go.lx = x;
-        go.ly = y;
         go.sx = sx;
         go.sy = sy;
+        go.rot = rot;
       }
+      go.setPosition(x, y);
       if (this.get<boolean>("resetLocalPosition", false)) go.lx = go.ly = 0;
       if (this.get<boolean>("resetLocalRotation", false)) go.rot = 0;
       go.syncBodyShape();
@@ -1143,7 +1142,17 @@ registerAction("BoolFlip", class extends Action {
 });
 
 // GameManager / journal / achievements: nothing to do in a practice arena
-for (const n of ["CallMethodProper", "CallStaticMethod", "ShowGodfinderIcon"]) {
+/** CallMethodProper: a method of a component the object has in this port (GO.messages); others don't exist here. */
+registerAction("CallMethodProper", class extends Action {
+  onEnter() {
+    const args = (this.params.parameters as FsmParam[] | undefined) ?? [];
+    const f = this.ownerTarget()?.messages.get(this.get<string>("methodName") ?? "");
+    if (f) this.set("storeResult", f(args.length ? this.fsm.read(args[0]) : undefined));
+    this.finish();
+  }
+});
+
+for (const n of ["CallStaticMethod", "ShowGodfinderIcon"]) {
   registerAction(n, class extends Action {
     onEnter() {
       this.finish();
@@ -1978,5 +1987,466 @@ registerAction("SendMessageV2", class extends Action {
 registerAction("SetAngularVelocity2d", class extends BodyAction {
   apply(go: GO) {
     if (go.body && !this.isNone("angularVelocity")) go.angularVelocity = this.get<number>("angularVelocity");
+  }
+});
+
+// =============================================================== Hornet, Brooding Mawlek, Mantis Lords batch
+
+registerAction("SetBoxCollider2DSizeVector", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget("gameObject1");
+    if (go?.box) {
+      const size = this.isNone("size") ? go.box.size : this.get<Vec2>("size"), offset = this.isNone("offset") ? go.box.offset : this.get<Vec2>("offset");
+      go.box = { size: { x: size.x, y: size.y }, offset: { x: offset.x, y: offset.y }, isTrigger: go.box.isTrigger };
+      go.syncBodyShape();
+    }
+    this.finish();
+  }
+});
+
+/** SetProperty: only colliders' `enabled` is used. The target is the FSM's own object's collider. */
+registerAction("SetProperty", class extends Action {
+  onEnter() {
+    const p = this.params.targetProperty as unknown as { PropertyName: string; TargetTypeName: string; BoolParameter?: FsmParam };
+    if (p?.PropertyName === "enabled" && p.TargetTypeName.includes("Collider2D")) this.fsm.go.colliderEnabled = !!this.fsm.read(p.BoolParameter, false);
+    else console.warn(`[fsm] SetProperty ${p?.TargetTypeName}.${p?.PropertyName} (${this.fsm.go.name})`);
+    this.finish();
+  }
+});
+
+registerAction("SetBoxColliderTrigger", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget();
+    if (go?.box) go.box = { ...go.box, isTrigger: !!this.get<boolean>("trigger") };
+    this.finish();
+  }
+});
+
+registerAction("DecelerateXY", class extends Action {
+  onEnter() {
+    this.decel();
+  }
+  onFixedUpdate() {
+    this.decel();
+  }
+  private decel() {
+    const b = this.ownerTarget()?.body;
+    if (!b) return;
+    const k = (v: number, name: string) => {
+      const r = v * this.get<number>(name);
+      return Math.sign(r) !== Math.sign(v) || Math.abs(r) < 0.001 ? 0 : r;
+    };
+    if (!this.isNone("decelerationX")) b.vx = k(b.vx, "decelerationX");
+    if (!this.isNone("decelerationY")) b.vy = k(b.vy, "decelerationY");
+  }
+});
+
+registerAction("FloatInRange", class extends EveryFrame {
+  tick() {
+    if (this.isNone("floatVariable")) return;
+    const v = this.get<number>("floatVariable");
+    const ok = v <= this.get<number>("upperValue") && v >= this.get<number>("lowerValue");
+    this.set("boolVariable", ok);
+    this.event(ok ? this.ev("trueEvent") : this.ev("falseEvent"));
+  }
+});
+
+registerAction("FloatTestToBool", class extends EveryFrame {
+  tick() {
+    const a = this.get<number>("float1"), b = this.get<number>("float2");
+    this.set("equalBool", Math.abs(a - b) <= this.get<number>("tolerance", 0));
+    this.set("lessThanBool", a < b);
+    this.set("greaterThanBool", a > b);
+  }
+});
+
+/** FaceAngle / FaceAngleV2: the z rotation follows the velocity (on enter, then in FixedUpdate when everyFrame). */
+for (const n of ["FaceAngle", "FaceAngleV2"]) {
+  registerAction(n, class extends Action {
+    onEnter() {
+      this.face();
+      if (!this.raw<boolean>("everyFrame")) this.finish();
+    }
+    onFixedUpdate() {
+      this.face();
+    }
+    private face() {
+      const go = this.ownerTarget();
+      if (!go?.body) return;
+      const world = n === "FaceAngleV2" && this.get<boolean>("worldSpace", false);
+      go.ry = 0;
+      go.rot = Math.atan2(go.body.vy, go.body.vx) / D2R + this.get<number>("angleOffset", 0) - (world && go.parent ? go.parent.worldRot : 0);
+    }
+  });
+}
+
+registerAction("FireAtTarget", class extends BodyAction {
+  apply(go: GO) {
+    const t = this.goParam("target");
+    if (!t) return;
+    const p = this.isNone("position") ? { x: 0, y: 0 } : this.get<Vec2>("position") ?? { x: 0, y: 0 };
+    let a = Math.atan2(t.y + p.y - go.y, t.x + p.x - go.x) / D2R;
+    const spread = this.isNone("spread") ? 0 : this.get<number>("spread", 0);
+    if (spread) a += rand(-spread, spread);
+    const s = this.get<number>("speed");
+    go.setVelocity(s * Math.cos(a * D2R), s * Math.sin(a * D2R));
+  }
+});
+
+registerAction("GetRotation", class extends EveryFrame {
+  tick() {
+    const go = this.ownerTarget();
+    if (!go) return;
+    const z = ((((this.raw<number>("space") ?? 0) === 0 ? go.worldRot : go.rot) % 360) + 360) % 360; // eulerAngles: 0–360
+    this.set("vector", { x: 0, y: go.ry, z });
+    this.set("xAngle", 0);
+    this.set("yAngle", go.ry);
+    this.set("zAngle", z);
+  }
+});
+
+registerAction("Vector3AddXYZ", class extends EveryFrame {
+  tick() {
+    const v = this.get<{ x: number; y: number; z: number }>("vector3Variable"), k = this.raw<boolean>("perSecond") ? Time.deltaTime : 1;
+    this.set("vector3Variable", { x: v.x + this.get<number>("addX", 0) * k, y: v.y + this.get<number>("addY", 0) * k, z: (v.z ?? 0) + this.get<number>("addZ", 0) * k });
+  }
+});
+
+registerAction("SetRecoilSpeed", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget("target");
+    if (go?.recoil) go.recoil.speedBase = this.get<number>("newRecoilSpeed", 0);
+    this.finish();
+  }
+});
+
+/** SendRandomEventV2 plus "missed" counters: an event passed over missedMax times in a row is sent next. */
+registerAction("SendRandomEventV3", class extends Action {
+  onEnter() {
+    const events = this.params.events as (string | null)[];
+    const int = (p: unknown) => this.fsm.read(p as never, 0) as number;
+    const hit = this.params.trackingInts as never[], missed = this.params.trackingIntsMissed as never[];
+    const max = this.params.eventMax as unknown[], missedMax = this.params.missedMax as unknown[];
+    const send = (i: number, n: number) => {
+      hit.forEach((t) => this.fsm.write(t, 0));
+      missed.forEach((t) => this.fsm.write(t, int(t) + 1));
+      this.fsm.write(missed[i], 0);
+      this.fsm.write(hit[i], n);
+      this.event(events[i]);
+    };
+    for (let loops = 0; ; loops++) {
+      const i = weightedIndexOf(this, "weights");
+      if (i !== -1) {
+        let due = -1;
+        missed.forEach((t, k) => int(t) >= int(missedMax[k]) && (due = k));
+        if (due >= 0) {
+          send(due, 1);
+          break;
+        }
+        if (int(hit[i]) < int(max[i])) {
+          send(i, int(hit[i]) + 1);
+          break;
+        }
+      }
+      if (loops >= 100) {
+        this.event(events[0]);
+        break;
+      }
+    }
+    this.finish();
+  }
+});
+
+registerAction("GetPlayerDataInt", class extends Action {
+  onEnter() {
+    this.set("storeValue", host(this).playerData?.getInt?.(this.get<string>("intName")) ?? 0);
+    this.finish();
+  }
+});
+
+registerAction("IntAddV2", class extends Action {
+  onEnter() {
+    this.add();
+    if (!this.raw<boolean>("everyFrame")) this.finish();
+  }
+  onFixedUpdate() {
+    this.add();
+  }
+  private add() {
+    this.set("intVariable", this.get<number>("intVariable") + this.get<number>("add"));
+  }
+});
+
+registerAction("GetSpeed2d", class extends EveryFrame {
+  tick() {
+    const b = this.ownerTarget()?.body;
+    if (b) this.set("storeResult", Math.hypot(b.vx, b.vy));
+  }
+});
+
+registerAction("GetTag", class extends EveryFrame {
+  tick() {
+    const go = this.goParam("gameObject");
+    if (go) this.set("storeResult", go.tag);
+  }
+});
+
+getFsmVar("GetFsmGameObject");
+getFsmVar("GetFsmString");
+
+// ---- iTween (iTween.cs: Start fixes the targets on the next Update; each Update applies, then advances)
+
+const EASE: Record<string, (k: number) => number> = {
+  linear: (k) => k,
+  easeInSine: (k) => 1 - Math.cos((k * Math.PI) / 2),
+  easeOutSine: (k) => Math.sin((k * Math.PI) / 2),
+  easeInOutSine: (k) => (1 - Math.cos(k * Math.PI)) / 2,
+  easeInQuad: (k) => k * k,
+  easeOutQuad: (k) => k * (2 - k),
+  easeInOutQuad: (k) => (k < 0.5 ? 2 * k * k : 1 - 2 * (1 - k) ** 2),
+  easeInCubic: (k) => k ** 3,
+  easeOutCubic: (k) => 1 - (1 - k) ** 3,
+  easeInOutCubic: (k) => (k < 0.5 ? 4 * k ** 3 : 1 - 4 * (1 - k) ** 3),
+};
+
+interface V3 { x: number; y: number; z: number }
+
+abstract class TweenAction extends Action {
+  abstract readonly type: string;
+  /** Start value, end value and how to apply the eased value. */
+  abstract begin(go: GO): { from: V3; to: V3; apply(v: V3): void };
+  onEnter() {
+    const go = this.ownerTarget();
+    if (!go) return;
+    const g = this.fsm.graph;
+    const label = (this.params.easeType as { label?: string; value?: string } | string) ?? "linear";
+    const ease = EASE[typeof label === "string" ? label : label.label ?? String(label.value)] ?? EASE.linear;
+    const lt = this.params.loopType as { label?: string } | string | undefined;
+    const loop = (typeof lt === "object" ? lt?.label : lt) === "loop";
+    const delay = this.isNone("delay") ? 0 : this.get<number>("delay", 0);
+    const time = this.isNone("time") ? 1 : this.get<number>("time", 1), speed = this.isNone("speed") ? null : this.get<number>("speed");
+    let wait = delay, fresh = true, run = 0, dur = 1;
+    let t: ReturnType<TweenAction["begin"]> | null = null;
+    g.tweens = g.tweens.filter((x) => x.go !== go || x.type !== this.type); // iTween.ConflictCheck
+    g.tweens.push({
+      go, type: this.type,
+      step: () => {
+        if (fresh) return (fresh = false); // the component's Start runs on the frame after it was added
+        if (wait > 0 && (wait -= Time.deltaTime) > 0) return false;
+        if (!t) {
+          t = this.begin(go);
+          dur = speed === null ? time : Math.hypot(t.to.x - t.from.x, t.to.y - t.from.y, t.to.z - t.from.z) / speed;
+        }
+        const k = dur > 0 ? Math.min(1, run / dur) : 1, e = k >= 1 ? 1 : ease(k);
+        const { from, to } = t;
+        t.apply({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, z: from.z + (to.z - from.z) * e });
+        if (k < 1) {
+          run += Time.deltaTime;
+          return false;
+        }
+        if (loop) {
+          run = 0; // iTween.TweenLoop "loop": from the start again, same targets
+          return false;
+        }
+        if (this.active) {
+          this.event(this.ev("finishEvent"));
+          this.finish();
+        }
+        return true;
+      },
+    });
+  }
+  onExit() {
+    // iTween.Stop(target, type) unless stopOnExit is explicitly false
+    const go = this.ownerTarget(), g = this.fsm.graph;
+    if (go && (this.isNone("stopOnExit") || this.get<boolean>("stopOnExit"))) g.tweens = g.tweens.filter((x) => x.go !== go || x.type !== this.type);
+    this.active = false;
+  }
+}
+
+const vec3 = (a: Action, name: string): V3 => ({ x: 0, y: 0, z: 0, ...(a.isNone(name) ? {} : a.get<Partial<V3>>(name)) });
+
+registerAction("iTweenMoveTo", class extends TweenAction {
+  readonly type = "move";
+  begin(go: GO) {
+    const local = this.raw<number>("space") === 1 && !!go.parent && !go.body;
+    const at = this.goParam("transformPosition"), to = vec3(this, "vectorPosition");
+    if (at) {
+      to.x += at.x;
+      to.y += at.y;
+      to.z += at.z;
+    }
+    const from = local ? { x: go.lx, y: go.ly, z: go.lz } : { x: go.x, y: go.y, z: go.z };
+    return {
+      from, to,
+      apply: (v: V3) => {
+        if (local) {
+          go.lx = v.x;
+          go.ly = v.y;
+          go.lz = v.z;
+        } else {
+          go.setPosition(v.x, v.y);
+          go.lz = v.z - (go.parent ? go.parent.z : 0);
+        }
+      },
+    };
+  }
+});
+
+registerAction("iTweenMoveBy", class extends TweenAction {
+  readonly type = "move";
+  begin(go: GO) {
+    const amount = vec3(this, "vector"), self = this.raw<number>("space") === 1;
+    const prev = { x: 0, y: 0, z: 0 };
+    return {
+      from: { x: 0, y: 0, z: 0 }, to: amount,
+      apply: (v: V3) => {
+        // Transform.Translate(step, space)
+        let dx = v.x - prev.x, dy = v.y - prev.y;
+        if (self) {
+          const r = go.worldRot * D2R, mx = dx * (go.ry === 180 ? -1 : 1);
+          [dx, dy] = [mx * Math.cos(r) - dy * Math.sin(r), mx * Math.sin(r) + dy * Math.cos(r)];
+        }
+        go.setPosition(go.x + dx, go.y + dy);
+        go.lz += v.z - prev.z;
+        Object.assign(prev, v);
+      },
+    };
+  }
+});
+
+registerAction("iTweenScaleTo", class extends TweenAction {
+  readonly type = "scale";
+  begin(go: GO) {
+    const ref = this.goParam("transformScale"), to = vec3(this, "vectorScale");
+    if (ref) {
+      to.x += ref.sx;
+      to.y += ref.sy;
+    }
+    return {
+      from: { x: go.sx, y: go.sy, z: 1 }, to,
+      apply: (v: V3) => {
+        go.sx = v.x;
+        go.sy = v.y;
+        go.syncBodyShape();
+      },
+    };
+  }
+});
+
+registerAction("iTweenScaleBy", class extends TweenAction {
+  readonly type = "scale";
+  begin(go: GO) {
+    const by = vec3(this, "vector");
+    return {
+      from: { x: go.sx, y: go.sy, z: 1 }, to: { x: go.sx * by.x, y: go.sy * by.y, z: 1 },
+      apply: (v: V3) => {
+        go.sx = v.x;
+        go.sy = v.y;
+        go.syncBodyShape();
+      },
+    };
+  }
+});
+
+// ---- Brooding Mawlek
+
+/** SetMaterialColor "_Color": multiplies the sprite. */
+registerAction("SetMaterialColor", class extends EveryFrame {
+  tick() {
+    const go = this.ownerTarget(), c = this.get<{ r: number; g: number; b: number; a: number }>("color");
+    if (go && c) go.color = [c.r, c.g, c.b, c.a];
+  }
+});
+
+registerAction("BoolNoneTrue", class extends EveryFrame {
+  tick() {
+    const vars = (this.params.boolVariables as never[]) ?? [];
+    if (!vars.length) return;
+    const none = vars.every((v) => !this.fsm.read(v, false));
+    if (none) this.event(this.ev("sendEvent"));
+    this.set("storeResult", none);
+  }
+});
+
+registerAction("BoolAnyTrue", class extends EveryFrame {
+  tick() {
+    const vars = (this.params.boolVariables as never[]) ?? [];
+    if (!vars.length) return;
+    const any = vars.some((v) => !!this.fsm.read(v, false));
+    if (any) this.event(this.ev("sendEvent"));
+    this.set("storeResult", any);
+  }
+});
+
+registerAction("CheckAlertRangeByName", class extends EveryFrame {
+  tick() {
+    const r = this.owner.find(this.raw<string>("childName"))?.components.get("AlertRange") as AlertRange | undefined;
+    this.set("storeResult", !!r?.isHeroInRange);
+  }
+});
+
+// ---- Mantis Lords
+
+for (const key of ["Up", "Down"] as const) {
+  registerAction(`ListenFor${key}`, class extends Action {
+    onUpdate() {
+      const a = host(this).input?.(key === "Up" ? "up" : "down");
+      if (!a) return;
+      const target = (this.params.eventTarget as EventTargetParam | undefined) ?? null;
+      const send = (p: string) => {
+        const ev = this.ev(p);
+        if (ev) this.fsm.eventTo(target, ev);
+      };
+      if (a.wasPressed) send("wasPressed");
+      if (a.wasReleased) send("wasReleased");
+      send(a.isPressed ? "isPressed" : "isNotPressed");
+    }
+  });
+}
+
+registerAction("RandomBool", class extends Action {
+  onEnter() {
+    this.set("storeResult", randInt(0, 100) < 50);
+    this.finish();
+  }
+});
+
+registerAction("AddForce2d", class extends BodyAction {
+  apply(go: GO) {
+    if (!go.body) return;
+    const v = this.isNone("vector") ? { x: 0, y: 0 } : this.get<Vec2>("vector");
+    // ForceMode2D.Force over the next step (mass 1)
+    go.body.vx += (this.isNone("x") ? v.x : this.get<number>("x")) * FIXED_DT;
+    go.body.vy += (this.isNone("y") ? v.y : this.get<number>("y")) * FIXED_DT;
+  }
+});
+
+registerAction("ChaseObjectGround", class extends Action {
+  private turning = false;
+  onEnter() {
+    this.chase();
+  }
+  onFixedUpdate() {
+    this.chase();
+  }
+  private chase() {
+    const go = this.ownerTarget(), t = this.goParam("target"), b = go?.body;
+    if (!go || !t || !b) return;
+    const r = this.get<number>("turnRange", 0);
+    if (!(go.x < t.x - r) && !(go.x > t.x + r)) return;
+    const d = go.x < t.x ? 1 : -1, max = this.get<number>("speedMax");
+    b.vx += d * this.get<number>("acceleration");
+    if (this.raw<boolean>("animateTurnAndRun")) {
+      if (b.vx * d < 0 && !this.turning) {
+        go.anim?.play(this.get<string>("turnAnimation"));
+        this.turning = true;
+      }
+      if (b.vx * d > 0 && this.turning) {
+        go.anim?.play(this.get<string>("runAnimation"));
+        this.turning = false;
+      }
+    }
+    b.vx = Math.min(max, Math.max(-max, b.vx));
   }
 });

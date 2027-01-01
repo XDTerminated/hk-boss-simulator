@@ -52,7 +52,7 @@ export class GO {
   bodyCollidesWith = 0;
   /** BoxCollider2D (local space) — the object's own collider. */
   box: BoxColliderDef | null = null;
-  /** Polygon trigger (local points), e.g. Battle Range. */
+  /** PolygonCollider2D trigger (local points), e.g. Battle Range; CircleCollider2D triggers are 24-gons. */
   poly: Vec2[] | null = null;
   colliderEnabled = true;
 
@@ -60,6 +60,10 @@ export class GO {
   lib: SpriteLibrary | null = null;
   anim: SpriteAnimator | null = null;
   meshVisible = true;
+  /** Renderer.sortingLayer value. */
+  sortLayer = 0;
+  /** A world-space TextMeshPro label centred at (0, y): em height in units. */
+  label: { text: string; y: number; em: number; alpha: number } | null = null;
   readonly flash = new SpriteFlash();
   color: [number, number, number, number] = [1, 1, 1, 1];
   spriteScaleX = 1;
@@ -89,7 +93,7 @@ export class GO {
   /** AudioSource.pitch */
   audioPitch = 1;
   /** MonoBehaviour methods reachable through SendMessage (flashArmoured, FreezeMoment…). */
-  readonly messages = new Map<string, (arg?: unknown) => void>();
+  readonly messages = new Map<string, (arg?: unknown) => unknown>();
   /** An Attack-layer object the nail can strike and pogo off (Falling Barrel): listed with the hurt colliders. */
   nailTarget = false;
   /** Track trigger contacts for this object's collider (it has trigger handlers, possibly added later). */
@@ -181,6 +185,7 @@ export class GO {
       const enable = (g: GO) => {
         if (!g.activeSelf) return;
         g.onEnable?.();
+        for (const f of [...g.fsms]) f.onEnable();
         for (const c of g.children) enable(c);
       };
       enable(this);
@@ -191,6 +196,7 @@ export class GO {
     const disable = (g: GO) => {
       if (!g.activeSelf) return;
       g.onDisable?.();
+      for (const f of [...g.fsms]) f.onDisable();
       g.flash?.cancel(); // SpriteFlash.OnDisable
       for (const c of g.children) disable(c);
     };
@@ -381,8 +387,9 @@ export class GO {
 
   worldPoly(): Vec2[] | null {
     if (!this.poly) return null;
-    const sx = this.worldScaleX, sy = this.worldScaleY;
-    return this.poly.map((p) => ({ x: this.x + p.x * sx, y: this.y + p.y * sy }));
+    const sx = this.worldScaleX, sy = this.worldScaleY, r = (this.worldRot * Math.PI) / 180;
+    const c = Math.cos(r), s = Math.sin(r), x = this.x, y = this.y;
+    return this.poly.map((p) => ({ x: x + p.x * sx * c - p.y * sy * s, y: y + p.x * sx * s + p.y * sy * c }));
   }
 
   get velocity(): Vec2 {
@@ -476,9 +483,23 @@ export class GO {
 
   /** A pseudo Collider for hit tests (nail etc.). */
   hurtCollider(): Collider | null {
-    const shape = this.worldShape();
+    const shape = this.hitShape();
     if (!shape) return null;
     return { name: this.name, ...shape, layer: this.layer, isTrigger: true, owner: this, enabled: this.colliderEnabled && this.activeInHierarchy };
+  }
+
+  /** The collider hit tests use: the PolygonCollider2D / CircleCollider2D when the object has one, else its box. */
+  hitShape(): { box: Box; poly?: Vec2[] } | null {
+    const poly = this.worldPoly();
+    if (!poly) return this.worldShape();
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of poly) {
+      x0 = Math.min(x0, p.x);
+      y0 = Math.min(y0, p.y);
+      x1 = Math.max(x1, p.x);
+      y1 = Math.max(y1, p.y);
+    }
+    return { box: { x0, y0, x1, y1 }, poly };
   }
 
   /** World z rotation (degrees) including parents. */
@@ -518,6 +539,9 @@ export class GO {
   }
 }
 
+/** One iTween on an object: `step` runs once per Update and returns true when it has completed. */
+export interface Tween { go: GO; type: string; step(): boolean }
+
 /** All GameObjects of a fight, plus lookup helpers used by FSM actions. */
 export class SceneGraph {
   objects: GO[] = [];
@@ -527,6 +551,8 @@ export class SceneGraph {
   globals!: GlobalVars;
   /** Object.Destroy(go, delay) */
   pendingDestroy: { go: GO; t: number }[] = [];
+  /** Running iTween components (they outlive the FSM state that started them unless it stops them). */
+  tweens: Tween[] = [];
   /** Collider2D.gameObject for a physics-world collider (FsmWorld adds stand-ins for scene terrain). */
   colliderGO: (c: Collider) => GO | null = (c) => (c.owner instanceof GO ? c.owner : null);
 

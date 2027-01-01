@@ -3,7 +3,7 @@
 // reference/decompiled/HeroController.cs can be read side by side.
 // Audio, particles, vibration, scene transitions, spells, damage and focus are not ported yet.
 
-import type { Coroutine, CoroutineHandle, CoroutineRunner } from "../engine/coroutine";
+import { type Coroutine, type CoroutineHandle, type CoroutineRunner, waitSeconds } from "../engine/coroutine";
 import type { AudioPos } from "../engine/audio";
 import type { Input } from "../engine/input";
 import { Body, type Collider, type ContactEvent, FIXED_DT, Layer, layerMask, type Vec2, type World } from "../engine/physics";
@@ -119,7 +119,7 @@ export const HERO_SOUNDS = {
 } as const;
 
 export type HeroEvent = "damaged" | "healed" | "death" | "soul" | "landHard" | "shake" | "thunk" | "artCharged" | "quakeCam"
-  | "jump" | "wallJump" | "doubleJump" | "softLand" | "dash" | "leaveGround" | "damageEffect";
+  | "jump" | "wallJump" | "doubleJump" | "softLand" | "dash" | "leaveGround" | "damageEffect" | "hazardDeath";
 
 interface Thunk { dir: AttackDirection; timer: number; hit: boolean }
 
@@ -1132,7 +1132,21 @@ export class HeroController {
     const pd = this.playerData;
     let spawnDamageEffect = true;
     if (damageAmount <= 0) return;
-    if (!this.CanTakeDamage()) return; // hazard-while-invulnerable branch (spikes/acid) not needed in arenas
+    if (!this.CanTakeDamage()) {
+      // spikes hurt an invulnerable Knight too
+      if (!cState.invulnerable || cState.hazardDeath || cState.dead || hazardType !== 2) return;
+      const health = pd.health, blue = pd.healthBlue;
+      if (!this.takeNoDamage) pd.TakeHealth(pd.overcharmed ? damageAmount * 2 : damageAmount);
+      this.charms?.onDamaged(damageAmount, pd.health < health, pd.healthBlue < blue);
+      this.heroDamagedFsms();
+      this.env.emit("damaged", { amount: damageAmount, double: damageAmount > 1 });
+      if (pd.health === 0) this.env.co.start(this.Die(), this);
+      else {
+        this.env.sfx(HERO_SOUNDS.TAKE_HIT);
+        this.DieFromHazard();
+      }
+      return;
+    }
     if ((this.damageMode === DamageMode.HAZARD_ONLY && hazardType === 1) || (cState.shadowDashing && hazardType === 1) ||
       (this.parryInvulnTimer > 0 && hazardType === 1)) {
       return;
@@ -1153,12 +1167,7 @@ export class HeroController {
       this.charms?.onBlockerHit();
     }
     // ProxyFSM "Damaged": HERO DAMAGED → Spell Control (Reset Cam Zoom → Cancel All) and Charm Effects (Fury)
-    this.spells?.onHeroDamaged();
-    this.nailArts.cancelAll();
-    this.startWithWallslide = this.startWithDash = this.startWithAttack = false;
-    this.superDash?.cancel();
-    this.dreamNail?.cancel();
-    this.furyCheckFrames = 1; // Fury: HERO DAMAGED → (HP) Pause: NextFrameEvent → Check HP / Recheck
+    this.heroDamagedFsms();
     this.CancelAttack();
     if (cState.wallSliding) cState.wallSliding = false;
     if (cState.touchingWall) cState.touchingWall = false;
@@ -1178,7 +1187,72 @@ export class HeroController {
       this.env.co.start(this.Die(), this);
       return;
     }
-    this.env.co.start(this.StartRecoil(damageSide, spawnDamageEffect, damageAmount > 1), this);
+    if (hazardType === 2) this.DieFromHazard();
+    else this.env.co.start(this.StartRecoil(damageSide, spawnDamageEffect, damageAmount > 1), this);
+  }
+
+  /** HERO DAMAGED, as the Knight's own FSMs take it. */
+  private heroDamagedFsms() {
+    this.spells?.onHeroDamaged();
+    this.nailArts.cancelAll();
+    this.startWithWallslide = this.startWithDash = this.startWithAttack = false;
+    this.superDash?.cancel();
+    this.dreamNail?.cancel();
+    this.furyCheckFrames = 1; // Fury: HERO DAMAGED → (HP) Pause: NextFrameEvent → Check HP / Recheck
+  }
+
+  /** DieFromHazard (spikes): he vanishes; the fight shows Knight Spike Death, fades out and calls HazardRespawn. */
+  private DieFromHazard() {
+    if (this.cState.hazardDeath) return;
+    this.disablePause = true;
+    this.SetState(ActorStates.no_input);
+    this.cState.hazardDeath = true;
+    this.resetMotion();
+    this.hardLandingTimer = 0;
+    this.AffectedByGravity(false);
+    this.body.vx = this.body.vy = 0;
+    this.env.emit("hazardDeath");
+  }
+
+  /** HeroController.HazardRespawn at the room's HazardRespawnMarker. */
+  *HazardRespawn(at: { x: number; y: number; faceRight: boolean }): Coroutine {
+    const cState = this.cState, b = this.body;
+    this.SetState(ActorStates.no_input);
+    this.ResetLook();
+    this.resetMotion();
+    this.hardLandingTimer = 0;
+    this.ResetAttacks();
+    cState.hazardDeath = cState.recoiling = false;
+    cState.onGround = true;
+    this.airDashed = this.doubleJumped = false;
+    // FindGroundPoint
+    const ground = this.env.world.raycast({ x: at.x, y: at.y }, { x: 0, y: -1 }, 200, 1 << Layer.TERRAIN);
+    b.x = b.prevX = at.x;
+    b.y = b.prevY = (ground ? ground.point.y : at.y) - (b.offset.y - b.size.y / 2 - b.edgeRadius) + 0.01;
+    b.vx = b.vy = 0;
+    yield;
+    if (at.faceRight) this.FaceRight();
+    else this.FaceLeft();
+    this.animCtrl.syncFacing();
+    this.StartInvulnerable(HC.INVUL_TIME * 2);
+    this.animCtrl.playOverride("Hazard Respawn");
+    const clip = this.animCtrl.animator.currentClip!;
+    yield* waitSeconds(clip.frames.length / clip.fps);
+    // FinishedEnteringScene → SetStartingMotionState
+    this.disablePause = false;
+    this.animCtrl.releaseOverride();
+    this.AffectedByGravity(true);
+    this.move_input = this.input.moveX;
+    cState.touchingWall = false;
+    if (this.CheckTouchingGround()) {
+      cState.onGround = true;
+      this.SetState(ActorStates.grounded);
+      this.ResetAirMoves();
+    } else {
+      cState.onGround = false;
+      this.SetState(ActorStates.airborne);
+    }
+    this.animCtrl.UpdateState(this.hero_state);
   }
 
   /** PlayerData.disablePause: no pause menu while he is being hit or dead. */

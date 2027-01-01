@@ -31,9 +31,10 @@ import sys
 import numpy as np
 
 import audiolib
+import export_boss
 import hkassets
 
-SCENES = ["level40", "level46", "level48"]
+SCENES = ["level40", "level46", "level48"] + sorted({lv for b in export_boss.BOSSES.values() for lv in [b["room"], *(r[0] for r in b["roots"])]})
 # (file, GameObject pathID): roots that are not found by following references
 EXTRA_ROOTS = [
     ("resources.assets", 3916),  # Knight (Hero Death children: Particle Wave, Shade Particles, Ash L/R …)
@@ -45,7 +46,7 @@ EXTRA_ROOTS = [
     ("resources.assets", 4381),  # SceneParticlesController "default_particles": the dust motes around the camera
 ]
 # FSM dumps whose GameObject references (CreateObject, SpawnObjectFromGlobalPool, FlingObjects…) are prefab roots
-FSM_DIRS = [os.path.join("..", "public", "extracted", "fsm"), os.path.join("..", "reference", "fsm")]
+FSM_DIRS = [os.path.join("..", "public", "extracted", "fsm"), os.path.join("..", "public", "extracted", "bosses"), os.path.join("..", "reference", "fsm")]
 # Rigidbody2D "particles" (GameObjects, not ParticleSystems) spawned by SpawnRandomObjects / FlingObjects*:
 # rigidbody, collider, sprite art and the small behaviours that drive them
 DEBRIS = ["Particle Rock Small", "Particle Rock Large", "Particle Rock Small Transient", "Particle Rock Tiny Transient",
@@ -649,7 +650,7 @@ class Exporter:
             self.queue.append((*gpd, 0))
         for f, pid in EXTRA_ROOTS:
             self.queue.append((f, pid, 0))
-        for f, pid in fsm_refs():
+        for f, pid in [*fsm_refs(), *boss_refs()]:
             self.queue.append((f, pid, 1))
         while self.queue:
             f, pid, depth = self.queue.pop(0)
@@ -713,6 +714,17 @@ def fsm_refs():
                         for f, pid in pat.findall(fh.read()):
                             if not f.startswith("level"):
                                 out.add((f.lower(), int(pid)))
+    return sorted(out)
+
+
+def boss_refs():
+    """(file, pathID) of every prefab the exported bosses' objects reference (export_boss.py)."""
+    out = set()
+    for b in export_boss.BOSSES:
+        p = os.path.join("..", "public", "extracted", "bosses", b, "objects.json")
+        if os.path.exists(p):
+            with open(p, encoding="utf8") as fh:
+                out |= {(f, int(i)) for f, i in (r.rsplit(":", 1) for r in json.load(fh)["goRefs"])}
     return sorted(out)
 
 

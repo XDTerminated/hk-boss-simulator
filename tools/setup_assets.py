@@ -51,7 +51,12 @@ TK2D = [
 ]
 COLLIDERS = ("giant_fly", "false_knight", "zombie_barger", "zombie_hornhead", "zombie_runner")
 
-SCENES = [("level40", "Crossroads_04"), ("level46", "Crossroads_10"), ("level48", "Crossroads_10_boss")]
+SCENES = [("level40", "Crossroads_04"), ("level46", "Crossroads_10"), ("level48", "Crossroads_10_boss"),
+          ("level132", "Fungus1_04"), ("level133", "Fungus1_04_boss"), ("level45", "Crossroads_09"),
+          ("level179", "Fungus2_15"), ("level180", "Fungus2_15_boss")]
+
+# fights built from their scene objects (export_boss.py, src/bosses/kit.ts)
+BOSSES = ("hornet", "mawlek", "mantis_lords")
 
 # False Knight's props: Unity sprites of his room (sharedassets46), fight (sharedassets48) and the stun effect
 FK_PROPS = (
@@ -207,6 +212,8 @@ def stages():
     s1["small_effects"] = lambda: run("small_effects", "setup_assets.py", "--internal", "small_effects")
     s1["fx"] = lambda: run("fx", "export_fx.py", out("effects", "fx"))
     s1["mixer"] = lambda: run("mixer", "export_mixer.py")
+    for b in BOSSES:
+        s1[f"boss:{b}"] = lambda b=b: run(f"boss:{b}", "export_boss.py", b)
     for g in FSM_GROUPS:
         s1[f"fsm:{g}"] = lambda g=g: run(f"fsm:{g}", "setup_assets.py", "--internal", f"fsm:{g}")
 

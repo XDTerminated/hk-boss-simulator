@@ -98,6 +98,7 @@ export class FsmWorld implements Enemy {
       hero: f.hero,
       freezeMoment: (t) => f.freezeMomentType(t),
       sendHitTo: opts.sendHitTo ? () => opts.sendHitTo!.sendEvent("HIT") : undefined,
+      stunDamage: () => (go.fsm("Stun Control") ?? go.fsm("Stun"))?.processEventFrom("STUN DAMAGE", null),
       onHitEffects: (h, dir) => {
         if (!opts.hitEffects) go.flash.play("flashInfected");
         const eo = opts.effectOrigin ?? { x: 0, y: 0 };
@@ -188,8 +189,8 @@ export class FsmWorld implements Enemy {
           rigid.wake();
         }
       }
-      if (!go.colliderEnabled) {
-        // a dynamic Rigidbody2D without an enabled collider still moves under gravity, it just touches nothing
+      if (!go.colliderEnabled || (!rigid && (!go.box || go.box.isTrigger))) {
+        // (a collider that is missing or a trigger touches nothing either) a dynamic Rigidbody2D without an enabled collider still moves under gravity, it just touches nothing
         const b = go.body;
         if (rigid) rigid.integrateFree(b, FIXED_DT, GRAVITY);
         else {
@@ -468,6 +469,10 @@ export class FsmWorld implements Enemy {
       if (p.t <= 0) p.go.destroy();
     }
     this.graph.pendingDestroy = this.graph.pendingDestroy.filter((p) => p.t > 0 && !p.go.destroyed);
+    for (const t of [...this.graph.tweens]) {
+      if (!t.go.destroyed && !t.go.activeInHierarchy) continue; // a disabled component doesn't update
+      if (t.go.destroyed || t.step()) this.graph.tweens = this.graph.tweens.filter((x) => x !== t);
+    }
   }
 
   lateUpdate(dt: number) {
@@ -572,7 +577,7 @@ export class FsmWorld implements Enemy {
   hurtColliders(): Collider[] {
     const out: Collider[] = [];
     for (const go of this.live()) {
-      if ((go.layer !== Layer.ENEMIES && !go.nailTarget) || !go.box || !go.colliderEnabled) continue;
+      if ((go.layer !== Layer.ENEMIES && !go.nailTarget) || (!go.box && !go.poly) || !go.colliderEnabled) continue;
       // anything on the Enemies layer can be struck; damage routes up to a HealthManager
       const c = go.hurtCollider();
       if (c) out.push(c);
@@ -591,8 +596,8 @@ export class FsmWorld implements Enemy {
   damageColliders(): Collider[] {
     const out: Collider[] = [];
     for (const go of this.live()) {
-      if (!go.damageHero || go.damageHero.amount <= 0 || !go.box || !go.colliderEnabled) continue;
-      const shape = go.worldShape()!;
+      if (!go.damageHero || go.damageHero.amount <= 0 || (!go.box && !go.poly) || !go.colliderEnabled) continue;
+      const shape = go.hitShape()!;
       out.push({ name: go.name, ...shape, layer: go.layer, isTrigger: true, owner: go, damage: { ...go.damageHero } });
     }
     return out;
@@ -602,8 +607,8 @@ export class FsmWorld implements Enemy {
   shieldColliders(): Collider[] {
     const out: Collider[] = [];
     for (const go of this.live()) {
-      if (!go.box || !go.colliderEnabled || (go.layer !== Layer.PROJECTILES && go.layer !== Layer.HERO_ATTACK && go.layer !== Layer.ENEMY_ATTACK)) continue;
-      out.push({ name: go.name, ...go.worldShape()!, layer: go.layer, isTrigger: true, owner: go });
+      if ((!go.box && !go.poly) || !go.colliderEnabled || (go.layer !== Layer.PROJECTILES && go.layer !== Layer.HERO_ATTACK && go.layer !== Layer.ENEMY_ATTACK)) continue;
+      out.push({ name: go.name, ...go.hitShape()!, layer: go.layer, isTrigger: true, owner: go });
     }
     return out;
   }
@@ -652,10 +657,28 @@ export class FsmWorld implements Enemy {
     const out: Drawable[] = [];
     for (const go of this.live()) {
       if (!go.meshVisible) continue;
+      const label = go.label;
+      if (label && label.alpha > 0) out.push({
+        sortLayer: go.sortLayer, order: 1, z: go.z,
+        draw: (v) => {
+          v.setDepth(go.z);
+          const ctx = v.ctx;
+          ctx.save();
+          ctx.translate(go.x, go.y + label.y);
+          ctx.scale(0.01, -0.01);
+          ctx.globalAlpha = label.alpha;
+          ctx.font = `700 ${label.em * 100}px "Trajan Pro", TrajanPro-Bold, serif`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "#fff";
+          ctx.fillText(label.text, 0, 0);
+          ctx.restore();
+        },
+      });
       if (go.anim && go.lib) {
         const lib = go.lib;
         out.push({
-          sortLayer: 0, order: 0, z: go.z,
+          sortLayer: go.sortLayer, order: 0, z: go.z,
           draw: (v) => {
             v.setDepth(go.z);
             lib.draw(v.ctx, go.anim!.spriteFrame, go.renderX(alpha), go.renderY(alpha), go.worldScaleX * go.spriteScaleX, go.worldScaleY, 1, {
@@ -667,7 +690,7 @@ export class FsmWorld implements Enemy {
       } else if (go.sprite?.img) {
         const sp = go.sprite;
         out.push({
-          sortLayer: 0, order: 0, z: go.z,
+          sortLayer: go.sortLayer, order: 0, z: go.z,
           draw: (v) => {
             v.setDepth(go.z);
             const ctx = v.ctx;

@@ -22,7 +22,7 @@ export interface SceneData {
   sortingLayers: { index: number; name: string; id: number }[];
   colliders: SceneCollider[];
   markers: Record<string, unknown> & {
-    cameraLocks?: { name: string; box: { rect: number[] }; params: Record<string, number> }[];
+    cameraLocks?: { name: string; path?: string; box: { rect: number[] }; params: Record<string, number> }[];
     battleGates?: { name: string; pos: number[]; box: { rect: number[] } }[];
   };
   materials: SceneMaterial[];
@@ -205,8 +205,11 @@ export class Scene {
     }
   }
 
+  /** Camera locks that belong to objects the fight builds itself (by scene path) are left out. */
+  skipLock: ((path: string) => boolean) | null = null;
+
   cameraLocks(): { name: string; box: Box; params: Record<string, number> }[] {
-    const own = (this.data.markers.cameraLocks ?? []).map((c) => {
+    const own = (this.data.markers.cameraLocks ?? []).filter((c) => !this.skipLock?.(c.path ?? c.name)).map((c) => {
       const [x, y, w, hh] = c.box.rect;
       return { name: c.name, box: { x0: x, y0: y, x1: x + w, y1: y + hh }, params: c.params };
     });

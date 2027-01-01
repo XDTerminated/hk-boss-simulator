@@ -27,6 +27,11 @@ is git-ignored and never distributed, so anyone running this extracts it from th
   - Per-frame tk2d hitboxes for the armour and the mace, the armour platform while he is stunned, the five gates,
     the camera locks, and the breakable west wall with the escape (when the Knight has no spells).
   - Music: the Crossroads drone before the fight, Boss Battle 1, silence after the floor breaks, the Boss Defeat sting.
+- **Brooding Mawlek** (Crossroads_09): the wake-up and roar, leaps, acid spit, the corpse and the gates.
+- **Hornet Protector** (Fungus1_04): dashes, needle throw, thread sphere, evades, stuns and her leap away. It is set up
+  as a return visit, so her opening speech is skipped.
+- **Mantis Lords** (Fungus2_15): the Challenge prompt (press Up), one Lord and then two at once, the floors that open
+  onto spikes, and the bow.
 - **Training Room:** a sandbox with dummies to pogo, a wall-jump shaft and a spiky dummy.
 - **Interface:** Hollow Knight–style menus (Trajan Pro and Perpetua fonts, fleurs, cursor, logo).
   - The fight HUD: masks, lifeblood, soul and vessels, geo counter, low-health vignette, and its opening animation.
@@ -73,6 +78,9 @@ npm run test:mixer    # audio mixer snapshots and effects
 npm run test:hud      # soul orb HUD, move effects, enemy geo
 npm run test:gruz     # full Gruz Mother fight, headless
 npm run test:fk       # full False Knight fight (stuns, rages, floor break, death, escape), headless
+npm run test:hornet   # Hornet, Mawlek and Mantis Lords, each from start to victory, headless
+npm run test:mawlek
+npm run test:lords
 npx tsx tools/death-test.ts          # Knight death sequence timing
 npx tsx tools/audio-spatial-test.ts  # positional audio
 ```
@@ -130,7 +138,7 @@ src/engine/   input (rebindable, InControl-style), physics, tk2d animator, corou
 src/hero/     HeroController, animation controller, NailSlash, Spell Control, PlayerData
 src/fsm/      PlayMaker runtime, GameObject model, actions, FsmWorld (bridge into a fight)
 src/enemy/    HealthManager
-src/bosses/   boss registry + Gruz Mother scene builder
+src/bosses/   boss registry, the Gruz Mother and False Knight scenes, and kit.ts (builds the other bosses from their exported objects)
 src/render/   view/camera, scene renderer, effects
 src/game/     Fight loop, loadout, training room
 src/ui/       app shell, menus, HUD, icons, navigation
@@ -149,8 +157,10 @@ Differences from the game that remain:
   left out because it can't be heard.
 - **Room light:** whether the scene's ambient light tints the sprites could not be settled from the files.
 - **Falling barrels:** whether the game's object pool ever reuses a barrel in a changed state is not known.
-- **Not built, because these fights don't reach them:** spike and acid damage, essence, the Hunter's Journal message, and
+- **Not built, because these fights don't reach them:** acid damage, essence, the Hunter's Journal message, and
   entering through a door.
+- **Newer bosses** (Hornet, Mawlek, Mantis Lords): the dust a roar kicks up around the Knight and the white flashes of a
+  spike death are not shown yet.
 - The Godhome (Hall of Gods) versions of the fights.
 
 False Knight's west wall can only be broken by a Knight without spells. That is the game's rule, not a gap.

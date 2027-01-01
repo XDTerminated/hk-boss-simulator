@@ -635,7 +635,7 @@ class FsmDecoder:
                               ("ObjectParameter", "Object"), ("MaterialParameter", "Material"),
                               ("TextureParameter", "Texture"), ("ColorParameter", "Color"),
                               ("EnumParameter", "Enum"), ("ArrayParameter", "Array")):
-                if key in d and (d[key].get("name") or d[key].get("useVariable")):
+                if key in d and (d[key].get("name") or d[key].get("useVariable") or (kind in ("Bool", "Float", "Int") and d[key].get("value"))):
                     out[key] = self.typed_fsm(kind, d[key])
             return out, j + 1
         if tn == "LayoutOption":
@@ -727,6 +727,8 @@ class FsmDecoder:
             "startState": fsm["startState"],
             "dataVersion": fsm.get("dataVersion"),
         }
+        if not fsm.get("RestartOnEnable", True):
+            out["restartOnEnable"] = False
         if fsm.get("description"):
             out["description"] = fsm["description"]
         out["events"] = [{"name": e["name"], **({"isGlobal": True} if e.get("isGlobal") else {}),

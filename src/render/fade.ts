@@ -20,11 +20,20 @@ export class ScreenFader {
     if (time <= 0) this.alpha = 1;
   }
 
+  /** Blanker Control "Fade Out" (back to the picture) after `delay`. */
+  fadeOut(time: number, delay = 0) {
+    this.from = 1;
+    this.to = 0;
+    this.t = -delay;
+    this.dur = time;
+    this.alpha = 1;
+  }
+
   /** Scaled deltaTime (EaseColor realTime = false). */
   update(dt: number) {
     if (this.dur <= 0 || this.t >= this.dur) return;
     this.t = Math.min(this.dur, this.t + dt);
-    this.alpha = this.from + (this.to - this.from) * (this.t / this.dur);
+    this.alpha = this.from + (this.to - this.from) * (Math.max(0, this.t) / this.dur);
   }
 
   /** Drawn over everything, HUD included (the Blanker lives on the HUD camera). */

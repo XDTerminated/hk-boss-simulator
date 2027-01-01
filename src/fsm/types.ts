@@ -30,6 +30,8 @@ export interface FsmData {
   gameObject: string;
   name: string;
   startState: string;
+  /** Only when false: disabling and enabling the object leaves the FSM where it was. */
+  restartOnEnable?: boolean;
   events: { name: string; isGlobal?: boolean; isSystemEvent?: boolean }[];
   globalTransitions: TransitionData[];
   variables: Record<string, Record<string, unknown>>;

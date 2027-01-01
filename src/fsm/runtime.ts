@@ -502,16 +502,27 @@ export class Fsm {
     this.delayed = [];
   }
 
-  /** Disable (PlayMakerFSM.enabled = false / object destroyed). */
-  stop() {
-    if (this.activeState && this.activeStateEntered) this.activeState.onExit();
-    this.enabled = false;
+  /** PlayMakerFSM.OnDisable: DISABLE, then (RestartOnEnable) the state is left and forgotten. */
+  onDisable() {
+    if (!this.enabled || !this.started) return;
+    this.processEventFrom("DISABLE", executingFsm());
+    if (this.data.restartOnEnable === false) return;
+    execStack.push(this);
+    if (this.activeState && this.activeStateEntered) this.exitState(this.activeState);
+    this.activeState = null;
+    this.activeStateEntered = false;
+    execStack.pop();
+  }
+
+  /** PlayMakerFSM.OnEnable: an FSM that has run before starts over at once; a new one starts with its first update. */
+  onEnable() {
+    if (this.enabled && this.started && !this.activeState) this.start();
   }
 }
 
 function cloneVal(v: unknown): unknown {
   if (v && typeof v === "object") {
-    if ("pathID" in (v as object) || "path" in (v as object)) return v; // object reference
+    if ("pathID" in (v as object) || "path" in (v as object) || "fsms" in (v as object)) return v; // object reference
     return Array.isArray(v) ? [...v] : { ...(v as object) };
   }
   return v;
