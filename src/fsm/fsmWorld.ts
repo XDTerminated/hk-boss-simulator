@@ -1,8 +1,10 @@
 // Runs a SceneGraph of FSM-driven GameObjects inside a Fight (implements the Enemy hooks).
+import { KNIGHT_Z } from "../engine/audioSources";
 import { type Box, type Collider, FIXED_DT, GRAVITY, Layer, layersCollide, polygonOverlapsBox, polygonsOverlap, type Vec2, type World } from "../engine/physics";
 import { Time } from "../engine/time";
 import { AttackTypes, HealthManager, type HitInstance, roundToInt } from "../enemy/healthManager";
 import type { Enemy, Fight } from "../game/fight";
+import type { TargetNode } from "../hero/charmHost";
 import type { NailSlash } from "../hero/nailSlash";
 import type { Drawable } from "../render/view";
 import { loadJson } from "../engine/assets";
@@ -16,6 +18,14 @@ import type { FsmData } from "./types";
 interface TriggerShape { go: GO; box: Box; poly: Vec2[] | null; layer: number; isTrigger: boolean; rb: GO | null }
 
 const DEG = Math.PI / 180;
+
+/** Blocker Shield/Pusher children Hit L, Hit R, Hit U: [cardinal direction, x mirror, PolygonCollider2D path]. */
+const PUSHER_SIDE = [[-2.7236, -0.9537], [-2.5512, 0.0202], [-2.4568, 0.9653], [-1.8259, 1.4407], [-0.0681, 0.9039], [-0.0384, -3.106], [-1.4822, -2.5839], [-2.3851, -1.6204]];
+const PUSHER_HITS: [number, number, number[][]][] = [
+  [2, 1, PUSHER_SIDE],
+  [0, -1, PUSHER_SIDE],
+  [1, 1, [[-0.039, 2.1255], [-1.7896, 1.4165], [-0.0249, 0.8331], [1.6876, 1.4241]]],
+];
 
 export class FsmWorld implements Enemy {
   readonly name = "scene";
@@ -93,17 +103,25 @@ export class FsmWorld implements Enemy {
         const eo = opts.effectOrigin ?? { x: 0, y: 0 };
         if (h.attackType === AttackTypes.Nail || h.attackType === AttackTypes.NailBeam) {
           const mx = (h.source.x + go.x) / 2 + eo.x, my = (h.source.y + go.y) / 2 + eo.y;
-          if (opts.strikeEffect) f.fx.play("Sword", mx, my);
-          f.fx.nailImpact(mx, my, dir);
+          const mz = (KNIGHT_Z + go.z) / 2;
+          if (opts.strikeEffect) f.fx.strike(mx, my, mz);
+          f.fx.nailImpact(mx, my, dir, mz);
         } else if (h.attackType === AttackTypes.Generic && opts.strikeEffect) {
-          f.fx.play("Sword", go.x + eo.x, go.y + eo.y);
+          f.fx.strike(go.x + eo.x, go.y + eo.y, 0.0031);
+        } else if (h.attackType === AttackTypes.Spell) {
+          f.prefabFx.spawn("Fireball Hit", { x: go.x + eo.x, y: go.y + eo.y, z: 0.0031 });
+        } else if (h.attackType === AttackTypes.SharpShadow) {
+          f.prefabFx.spawn("Sharp Shadow Impact", { x: go.x + eo.x, y: go.y + eo.y, z: go.z }, { rot: Math.random() * 30 - 15 });
         }
         if (opts.hitEffects) opts.hitEffects(h, dir);
-        else f.sfx("enemy_damage", 1, 1, { x: go.x, y: go.y, z: go.z }); // Audio Player Actor at transform.position
+        else f.sfx("enemy_damage", 1, 0.75 + Math.random() * 0.5, { x: go.x, y: go.y, z: go.z }); // Audio Player Actor at transform.position
         if (go.recoil && go.recoil.state === 0) this.startRecoil(go, dir, h.magnitudeMultiplier);
         opts.onHit?.(h, dir);
       },
-      onBlocked: () => f.sfx("sword_hit_reject", 1, 1, { x: go.x, y: go.y, z: go.z }),
+      onBlocked: () => {
+        f.shake.event("EnemyKillShake");
+        f.sfx("sword_hit_reject", 1, 0.75 + Math.random() * 0.5, { x: go.x, y: go.y, z: go.z });
+      },
       onDeath: (dir, type) => {
         if (go.battleScene) {
           const bc = go.battleScene.fsm("Battle Control")?.vars.get("Battle Enemies");
@@ -136,6 +154,7 @@ export class FsmWorld implements Enemy {
   fixedUpdate() {
     this.syncHero();
     for (const go of this.live()) for (const f of go.fsms) f.fixedUpdate();
+    this.updateBlockerPusher();
     // Recoil.FixedUpdate
     for (const go of this.live()) if (go.recoil) this.updateRecoil(go, FIXED_DT);
     // ObjectBounce.FixedUpdate: every 4th step, sample speed and the direction moved since the last sample
@@ -285,6 +304,22 @@ export class FsmWorld implements Enemy {
     return go;
   }
 
+  private hitProxies = new Map<string, GO>();
+  private hitProxy(key: string, tag: string) {
+    let go = this.hitProxies.get(key);
+    if (!go) {
+      go = new GO(key, this.graph);
+      go.tag = tag;
+      go.layer = Layer.HERO_ATTACK;
+      new Fsm(go, {
+        gameObject: key, name: "damages_enemy", startState: "Idle", events: [], globalTransitions: [],
+        variables: { Float: { direction: 0 }, Int: { damageDealt: 0 } }, states: [{ name: "Idle", transitions: [], actions: [] }],
+      }, this.graph, this.globals);
+      this.hitProxies.set(key, go);
+    }
+    return go;
+  }
+
   private colliderProxy(c: Collider) {
     let go = this.colliderProxies.get(c);
     if (!go) {
@@ -311,6 +346,21 @@ export class FsmWorld implements Enemy {
       go.fsms[0].vars.get("damageDealt")!.value = pd.equipped(25) ? roundToInt(pd.nailDamage * 1.5) : pd.nailDamage;
       const poly = sl.worldPoly();
       out.push({ go, box: polyBounds(poly), poly, layer: Layer.HERO_ATTACK, isTrigger: true, rb: this.heroGO });
+    }
+    // spells, nail arts and beams: one object per collider, gone once the hit box is
+    const live = new Set<string>();
+    for (const h of this.fight.stepHits) {
+      if (!h.tag || !h.key || h.damage <= 0) continue;
+      live.add(h.key);
+      const go = this.hitProxy(h.key, h.tag);
+      go.fsms[0].vars.get("direction")!.value = h.direction;
+      go.fsms[0].vars.get("damageDealt")!.value = h.damage;
+      out.push({ go, box: polyBounds(h.poly), poly: h.poly, layer: Layer.HERO_ATTACK, isTrigger: true, rb: this.heroGO });
+    }
+    for (const [k, go] of this.hitProxies) {
+      if (live.has(k)) continue;
+      go.destroyed = true;
+      this.hitProxies.delete(k);
     }
     const owned = this.ownedScratch;
     owned.clear();
@@ -441,6 +491,7 @@ export class FsmWorld implements Enemy {
     const s = ob.speed * (go.bounceFactor * (0.8 + Math.random() * 0.4));
     b.vx = r.x * s;
     b.vy = r.y * s;
+    go.onBounce?.();
   }
 
   // ---------------------------------------------------------------- Recoil component
@@ -454,6 +505,33 @@ export class FsmWorld implements Enemy {
     r.sweeping = true;
     if (dir === 0 || dir === 2) go.sendEvent("RECOIL HORIZONTAL");
     go.sendEvent(dir === 2 ? "HIT LEFT" : dir === 0 ? "HIT RIGHT" : dir === 3 ? "HIT DOWN" : "HIT UP");
+  }
+
+  private pusher = { serial: 0, time: 0, touched: new Set<string>() };
+
+  /**
+   * Knight/Charm Effects/Blocker Shield/Pusher (Baldur Shell): active for 0.2 s after a blocked hit. Its Hit L/R/U
+   * triggers ("push_enemy") BeginRecoil enemies that have a Recoil component (magnitude 2, no damage).
+   */
+  private updateBlockerPusher() {
+    const p = this.pusher, hero = this.fight.hero;
+    if (hero.blockerPushSerial !== p.serial) {
+      p.serial = hero.blockerPushSerial;
+      p.time = 0.2;
+      p.touched.clear();
+    }
+    if (p.time <= 0) return;
+    p.time -= FIXED_DT;
+    for (const [dir, sx, shape] of PUSHER_HITS) {
+      const poly = shape.map(([x, y]) => ({ x: hero.body.x + 0.04 + 0.6938 * sx * x, y: hero.body.y - 0.17 + 0.6938 * y }));
+      for (const go of this.live()) {
+        if (go.layer !== Layer.ENEMIES || !go.recoil || p.touched.has(`${dir}:${go.id}`)) continue;
+        const b = go.worldBox();
+        if (!b || !polygonOverlapsBox(poly, b)) continue;
+        p.touched.add(`${dir}:${go.id}`);
+        if (go.recoil.state === 0) this.startRecoil(go, dir, 2);
+      }
+    }
   }
 
   private updateRecoil(go: GO, dt: number) {
@@ -502,12 +580,30 @@ export class FsmWorld implements Enemy {
     return out;
   }
 
+  node(c: Collider): TargetNode {
+    const go = c.owner as GO;
+    go.recoilBy ??= (dir, magnitude) => {
+      if (go.recoil?.state === 0) this.startRecoil(go, dir, magnitude);
+    };
+    return go;
+  }
+
   damageColliders(): Collider[] {
     const out: Collider[] = [];
     for (const go of this.live()) {
       if (!go.damageHero || go.damageHero.amount <= 0 || !go.box || !go.colliderEnabled) continue;
       const shape = go.worldShape()!;
       out.push({ name: go.name, ...shape, layer: go.layer, isTrigger: true, owner: go, damage: { ...go.damageHero } });
+    }
+    return out;
+  }
+
+  /** What the Dreamshield's trigger can meet: a nailed barrel (layer 17) no longer damages the Knight but still counts. */
+  shieldColliders(): Collider[] {
+    const out: Collider[] = [];
+    for (const go of this.live()) {
+      if (!go.box || !go.colliderEnabled || (go.layer !== Layer.PROJECTILES && go.layer !== Layer.HERO_ATTACK && go.layer !== Layer.ENEMY_ATTACK)) continue;
+      out.push({ name: go.name, ...go.worldShape()!, layer: go.layer, isTrigger: true, owner: go });
     }
     return out;
   }

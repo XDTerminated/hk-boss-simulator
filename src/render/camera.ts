@@ -522,6 +522,11 @@ export class GameCamera {
     return this.ctrl.y;
   }
 
+  /** CameraTarget.SetSuperDash */
+  set superDashing(on: boolean) {
+    this.ctrl.camTarget.superDashing = on;
+  }
+
   /** Scene start: lock triggers (instant while startLockedTimer > 0) then DoPositionToHero. */
   init(h: HeroCamState) {
     this.lastHero = h;

@@ -5,14 +5,18 @@ import { type Box, Layer, polyOverlapsBox, type Vec2 } from "../engine/physics";
 import { SpriteAnimator, type SpriteLibrary } from "../engine/tk2d";
 import { Time } from "../engine/time";
 import { AttackTypes } from "../enemy/healthManager";
-import type { View } from "../render/view";
+import type { FxInstance } from "../render/prefabFx";
+import type { Drawable, View } from "../render/view";
+import { KNIGHT_TREE } from "./charmAssets";
+import type { ParticleGroup, Xform } from "./charmParticles";
 import type { HeroController } from "./heroController";
+import { KNIGHT_Z } from "../engine/audioSources";
 import { ActorStates, CHARMS } from "./states";
 
 type Poly = Vec2[];
 
 /** A damaging child object (Hit L / Hit R / Hit U …) in its parent's local space. */
-interface HitShape { pos: Vec2; scaleX: number; scaleY: number; poly: Poly; direction: number }
+interface HitShape { pos: Vec2; scaleX: number; scaleY: number; poly: Poly; direction: number; damage?: number }
 
 const SCR_HEADS_HITS: HitShape[] = [
   { pos: { x: 0, y: 0 }, scaleX: 1, scaleY: 1, direction: 180, poly: [{ x: -2.551, y: 0.02 }, { x: -2.457, y: 1.427 }, { x: -1.151, y: 2.051 }, { x: -0.038, y: -3.106 }, { x: -2.589, y: -0.587 }] },
@@ -26,9 +30,10 @@ const SCR_HEADS2_HITS: HitShape[] = [
 ];
 const Q_SLAM_POLY: Poly = [{ x: -2.07, y: 0.466 }, { x: -0.003, y: 0.907 }, { x: -0.027, y: -1.504 }, { x: -5.779, y: -1.504 }, { x: -4.541, y: -0.661 }];
 const Q_MEGA_POLY: Poly = [{ x: -1.551, y: 0.879 }, { x: -0.016, y: 1.586 }, { x: 0, y: -3.582 }, { x: -1.89, y: -3.622 }, { x: -2.184, y: -1.101 }];
-const qSlamHits = (y: number): HitShape[] => [
-  { pos: { x: 0, y }, scaleX: 1, scaleY: 1, direction: 180, poly: Q_SLAM_POLY },
-  { pos: { x: 0, y }, scaleX: -1, scaleY: 1, direction: 0, poly: Q_SLAM_POLY },
+/** Hit L / Hit R, with each side's own "Set Damage" value (Descending Dark's right side is weaker: 30 vs 35). */
+const qSlamHits = (y: number, left: number, right: number): HitShape[] => [
+  { pos: { x: 0, y }, scaleX: 1, scaleY: 1, direction: 180, poly: Q_SLAM_POLY, damage: left },
+  { pos: { x: 0, y }, scaleX: -1, scaleY: 1, direction: 0, poly: Q_SLAM_POLY, damage: right },
 ];
 const Q_MEGA_HITS: HitShape[] = [
   { pos: { x: 0, y: -0.55 }, scaleX: 1, scaleY: 1, direction: 180, poly: Q_MEGA_POLY },
@@ -45,7 +50,15 @@ export interface SpellHitEvent {
   attackType: AttackTypes;
   magnitude: number;
   source: Vec2;
+  /** GameObject tag seen by trigger handlers ("Nail Attack", "Hero Spell"); with `key`, a stable id of the collider. */
+  tag?: string;
+  key?: string;
+  ignoreInvulnerable?: boolean;
+  /** Events the hit target sends back to the damager (DEALT DAMAGE, HIT LANDED). */
+  sendEvent?(name: string): void;
 }
+
+let nextObject = 1;
 
 /**
  * A Knight child effect (Scr Heads, Q Slam…) or a projectile.
@@ -68,9 +81,14 @@ class SpellObject {
    * is always positive. Other children inherit the Knight's x scale.
    */
   unmirrored = false;
+  /** Drawing only: world z, tk2dSprite._scale and the material alpha. */
+  z = 0.004;
+  sprite: [number, number] = [1, 1];
+  alpha = 1;
   /** Unparented at spawn ("Unparent" in the effect's FSM): fixed in world space after the first update. */
   unparent = false;
   private placed = false;
+  readonly id = nextObject++;
   /** Removed by Cancel All / "Deactivate on Hit" when the hero is damaged. */
   cancelOnHit = false;
   private triggers = 0;
@@ -83,13 +101,16 @@ class SpellObject {
     readonly attackType: AttackTypes,
     /** Follow the hero at this local offset (null = world-space projectile). */
     readonly follow: Vec2 | null,
-    /** "Hit Box Control": activate on 1st trigger frame, deactivate on 2nd; or always-on. */
-    readonly hitMode: "triggers" | "always",
+    /**
+     * "Hit Box Control": activate on 1st trigger frame, deactivate on 2nd; or always-on. "untilSecondTrigger": live from
+     * the start (Scr Heads: its "FSM" comes after "Hit Box Control" and its Init re-activates all children at once).
+     */
+    readonly hitMode: "triggers" | "untilSecondTrigger" | "always",
     readonly magnitude = 1,
   ) {
     this.anim = new SpriteAnimator(lib);
     this.anim.playFromFrame(clip, 0);
-    if (hitMode === "always") this.hitActive = true;
+    if (hitMode !== "triggers") this.hitActive = true;
     const clipData = lib.clip(clip) as { events?: Record<string, string> };
     this.triggerFrames = Object.keys(clipData.events ?? {}).map(Number).sort((a, b) => a - b);
   }
@@ -99,13 +120,13 @@ class SpellObject {
 
   update(dt: number, hero: HeroController) {
     this.anim.update(dt);
-    if (this.hitMode === "triggers") {
+    if (this.hitMode !== "always") {
       const f = this.anim.previousFrame;
       if (f !== this.lastFrame) {
         for (const tf of this.triggerFrames) {
           if (this.lastFrame < tf && f >= tf) {
             this.triggers++;
-            this.hitActive = this.triggers === 1;
+            this.hitActive = this.hitMode === "triggers" ? this.triggers === 1 : this.triggers < 2;
           }
         }
         this.lastFrame = f;
@@ -122,10 +143,11 @@ class SpellObject {
     if (!this.anim.playing && !this.anim.currentClip?.wrapMode.startsWith("Loop")) this.done = true;
   }
 
-  worldPolys(): { poly: Poly; dir: number }[] {
+  worldPolys(): { poly: Poly; dir: number; damage: number }[] {
     return this.hits.map((h) => ({
       // damages_enemy "direction" is used as-is (HitInstance.GetActualDirection, circleDirection false)
       dir: h.direction,
+      damage: h.damage ?? this.damage,
       poly: h.poly.map((p) => ({
         x: this.x + this.scaleX * (h.pos.x + h.scaleX * p.x),
         y: this.y + this.scaleY * (h.pos.y + h.scaleY * p.y),
@@ -133,18 +155,23 @@ class SpellObject {
     }));
   }
 
-  draw(v: View, lib: SpriteLibrary) {
-    if (!this.visible) return;
-    lib.draw(v.ctx, this.anim.spriteFrame, this.x, this.y, this.scaleX, this.scaleY);
+  /** ox/oy: the Knight's drawn position minus his body's (his children move with it). */
+  draw(v: View, lib: SpriteLibrary, ox: number, oy: number) {
+    const k = this.follow && !this.unparent ? 1 : 0;
+    v.setDepth(this.z);
+    lib.draw(v.ctx, this.anim.spriteFrame, this.x + ox * k, this.y + oy * k, this.scaleX * this.sprite[0], this.scaleY * this.sprite[1], this.alpha);
   }
 }
 
-function child(o: SpellObject, scaleX: number, scaleY: number, opts: { unmirrored?: boolean; unparent?: boolean } = {}) {
+function child(o: SpellObject, scaleX: number, scaleY: number, opts: { unmirrored?: boolean; unparent?: boolean; z?: number; sprite?: [number, number]; alpha?: number } = {}) {
   o.localScaleX = scaleX;
   o.scaleX = scaleX;
   o.scaleY = scaleY;
   o.unmirrored = !!opts.unmirrored;
   o.unparent = !!opts.unparent;
+  o.z = KNIGHT_Z + (opts.z ?? 0);
+  o.sprite = opts.sprite ?? [1, 1];
+  o.alpha = opts.alpha ?? 1;
   return o;
 }
 
@@ -165,10 +192,34 @@ class Fireball extends SpellObject {
     // Fireball Top / Fireball2 Top "Fire Speed"
     this.vx = (lv2 ? 45 : 40) * dir;
     this.lv2 = lv2;
+    this.z = KNIGHT_Z - 0.002;
+    if (!lv2) this.sprite = [1.2, 1.2];
+  }
+
+  private paused = false;
+  onWallImpact?: () => void;
+  /** The prefab's light, particles and wall impact (the ball itself is drawn here). */
+  fx: FxInstance | null = null;
+  /** Shade Soul's Shrink: scaled by (0.75, 0.25) over 0.075 s. */
+  private shrink = -1;
+  private ballScale: [number, number] = [1, 1];
+
+  private part(names: string[], on: boolean) {
+    for (const n of names) {
+      const s = this.fx?.systems?.systems.get(n);
+      if (on) s?.play();
+      else s?.stopEmitting();
+    }
+  }
+  private lightOff() {
+    const l = this.fx?.part("white_light");
+    if (l) l.on = false;
   }
 
   step(dt: number, wallAhead: (x: number, y: number, dx: number, reach: number) => boolean) {
-    this.age = Math.fround(this.age + dt);
+    // Vengeful Spirit's [Pause] (NextFrameEvent) comes before its 0.45 s wait
+    if (this.lv2 || this.paused) this.age = Math.fround(this.age + dt);
+    this.paused = true;
     if (this.dissipating) {
       // Dissipate doesn't stop the ball: it keeps drifting through "Ball End"
       this.x += this.vx * dt;
@@ -181,22 +232,44 @@ class Fireball extends SpellObject {
       this.vx = 0;
       this.hitActive = false;
       this.dissipating = true;
-      this.anim.playFromFrame("Fireball Wall Impact", 0);
+      // the ball's renderer goes off and its Wall Impact child plays
+      this.visible = false;
+      this.fx?.part("Wall Impact")?.play();
+      this.part(["Particle System"], false);
+      this.lightOff();
+      this.onWallImpact?.();
       return;
     }
     this.x += dx;
     // Fireball: Pause (1 frame) + Wait 0.45 -> Dissipate ("Ball End"); Fireball2 Spiral: Wait 0.475 -> Shrink
-    if (this.age >= (this.lv2 ? 0.475 : 0.45 + 0.02)) {
+    if (this.age >= (this.lv2 ? 0.475 : 0.45)) {
       this.dissipating = true;
       this.hitActive = false;
-      this.anim.playFromFrame("Ball End", 0);
+      this.lightOff();
+      if (this.lv2) {
+        this.shrink = 0;
+        this.ballScale = [this.scaleX, this.scaleY];
+        this.part(["Particle System", "Particle System B", "Dribble R", "Dribble L"], false);
+      } else {
+        this.anim.playFromFrame("Ball End", 0);
+        this.part(["Dribble R", "Dribble L"], true);
+      }
     }
   }
 
   update(dt: number, hero: HeroController) {
     this.anim.update(dt);
     void hero;
-    if (this.dissipating && !this.anim.playing) this.done = true;
+    if (this.shrink >= 0) {
+      this.shrink += dt;
+      const k = Math.min(1, this.shrink / 0.075);
+      this.scaleX = this.ballScale[0] * (1 - 0.25 * k);
+      this.scaleY = this.ballScale[1] * (1 - 0.75 * k);
+      if (k >= 1) this.done = true;
+    } else if (!this.visible) {
+      if (!this.fx?.part("Wall Impact")?.busy) this.done = true;
+    } else if (this.dissipating && !this.anim.playing) this.done = true;
+    if (this.done) this.fx?.destroy();
   }
 }
 
@@ -223,15 +296,62 @@ export class SpellControl {
   private drainTimer = 0;
   private drained = 0;
   private qLanded = false;
-  readonly objects: SpellObject[] = [];
+  objects: SpellObject[] = [];
   readonly fireballs: Fireball[] = [];
-  /** Focus "Lines Anim" overlay */
+  /** Focus states (camera rumble). */
   focusLines = false;
 
   constructor(private hero: HeroController, private lib: SpriteLibrary) {}
 
   private get pd() {
     return this.hero.playerData;
+  }
+
+  // ------------------------------------------------------------ effects (drawing only)
+
+  /** The Knight's drawn transform. */
+  private readonly knight = (): Xform => this.hero.drawn();
+  private lines: FxInstance | null = null;
+  private healAnim: FxInstance | null = null;
+  private dust: ParticleGroup | null = null;
+  private readonly orbs = new Map<string, { g: ParticleGroup; t: number }>();
+
+  /** ActivateGameObject of a child of Knight/Spells. */
+  private spellChild(name: string) {
+    this.hero.fx?.attach("Spells", this.knight, { only: [name], noParticles: true });
+  }
+
+  /** "Q Orbs", "Scr Orbs"… "Play" FSM: emission on for 0.2 s. */
+  private playOrbs(name: string) {
+    const fx = this.hero.fx;
+    if (!fx) return;
+    let o = this.orbs.get(name);
+    if (!o) this.orbs.set(name, (o = { g: fx.particles.spawn(KNIGHT_TREE, this.knight, { path: "Spells", only: (n) => n === name, manual: true }), t: 0 }));
+    o.t = 0.2;
+    o.g.setEmission(true);
+  }
+
+  private updateOrbs(dt: number) {
+    for (const o of this.orbs.values()) if (o.t > 0 && (o.t -= dt) <= 0) o.g.setEmission(false);
+  }
+
+  /** Lines Anim and the dust: on while focusing, "Focus Effect End" when it stops, off with the state machine. */
+  private focusFx(what: "on" | "end" | "off") {
+    const fx = this.hero.fx;
+    if (!fx) return;
+    if (what === "on") {
+      if (!this.lines || this.lines.dead) this.lines = fx.attach("Focus Effects", this.knight, { only: ["Lines Anim"], noParticles: true, life: Infinity });
+      const p = this.lines.part("Lines Anim");
+      if (p?.anim && !(p.shown && p.anim.currentClip?.name === "Focus Effect")) p.play("Focus Effect");
+    } else if (what === "end") {
+      const p = this.lines?.part("Lines Anim");
+      if (p?.shown) p.play("Focus Effect End");
+    } else {
+      this.lines?.destroy();
+      this.lines = null;
+    }
+    if (what === "on") this.dust ??= fx.particles.spawn(KNIGHT_TREE, this.knight, { path: "Focus Effects" });
+    for (const s of this.dust?.systems.values() ?? []) s.rate = what === "on" ? 60 : 0;
   }
 
   get mpCost() {
@@ -245,6 +365,13 @@ export class SpellControl {
   private go(s: State) {
     this.state = s;
     this.t = 0;
+    this.zoomTween = null; // (the tweens stop on exit)
+    if (s === "Focus Start") this.zoomBy = 3;
+    else if (s === "Focus") this.zoomTween = { from: this.zoom, to: this.zoom + this.zoomBy, t: 0, time: this.timePerDrain * 100, ease: false };
+    else if (s === "Focus Heal") this.zoomBy = 0;
+    else if (s === "Focus Cancel" || s === "Focus Get Finish") this.zoomTween = { from: this.zoom, to: 0, t: 0, time: 0.2, ease: true };
+    else if (s === "Quake Down") this.hero.env.emit("quakeCam", true);
+    else if (s === "Quake Land") this.hero.env.emit("quakeCam", false);
     this.enter(s);
   }
 
@@ -262,13 +389,39 @@ export class SpellControl {
     this.cancelAll();
   }
 
+  /** tk2dCamera's distance moved towards the scene by the focus (iTween on z). */
+  zoom = 0;
+  private zoomTween: { from: number; to: number; t: number; time: number; ease: boolean } | null = null;
+  /** "Focus Camera Zoom Current": 3 until a heal completes, then 0. */
+  private zoomBy = 3;
+
+  private updateZoom(dt: number) {
+    const z = this.zoomTween;
+    if (!z) return;
+    z.t += dt;
+    const k = Math.min(1, z.t / z.time);
+    this.zoom = z.from + (z.to - z.from) * (z.ease ? Math.sin((k * Math.PI) / 2) : k);
+    if (k >= 1) this.zoomTween = null;
+  }
+
   private cancelAll() {
     const h = this.hero;
+    // Reset Cam Zoom
+    this.zoom = 0;
+    this.zoomTween = null;
+    h.env.emit("quakeCam", false);
+    h.charms?.onSpellsCancelled();
     h.cState.spellQuake = false;
     h.cState.focusing = false;
     h.cState.freezeCharge = false;
     this.focusLines = false;
+    this.focusFx("off");
+    this.healAnim?.destroy();
     this.stopDrain();
+    this.slugging = false;
+    h.env.loop("hero_slug_crawl", false);
+    h.charms?.onFocusEnd();
+    h.charms?.onHeroFocusEnd();
     h.RegainControl();
     h.animCtrl.releaseOverride();
     h.AffectedByGravityPublic(true);
@@ -286,6 +439,8 @@ export class SpellControl {
     const anim = this.hero.animCtrl.animator;
     this.t = Math.fround(this.t + dt);
     this.tickDrain(dt);
+    this.updateZoom(dt);
+    this.updateOrbs(dt);
     switch (this.state) {
       case "Inactive": {
         if (a.cast.wasPressed) this.go("Button Down");
@@ -313,6 +468,7 @@ export class SpellControl {
         break;
       case "Focus":
         this.graceTimer = Math.fround(this.graceTimer + dt);
+        if (this.slug && a.cast.isPressed && !a.cast.wasReleased && this.hero.cState.onGround) this.updateSlug();
         if (a.cast.wasReleased || !a.cast.isPressed || !this.hero.cState.onGround) this.graceCheck();
         break;
       case "Focus Heal":
@@ -325,7 +481,7 @@ export class SpellControl {
         }
         break;
       case "Focus Get Finish":
-        if (this.t >= 0.23) this.regainControl();
+        if (this.t >= 0.23 || (this.slug && !anim.playing)) this.regainControl();
         break;
       case "Focus Cancel":
         if (!anim.playing) this.regainControl();
@@ -341,6 +497,8 @@ export class SpellControl {
           this.takeMP();
           this.hero.cState.spellQuake = true;
           this.sfx("hero_quake_spell_dash");
+          this.spellChild("Q Flash Start"); // Q1 Effect / Q2 Effect
+          this.hero.superDash?.sharpFlash();
           this.go("Quake Down");
         }
         break;
@@ -380,6 +538,7 @@ export class SpellControl {
       case "Focus Start":
       case "Focus":
       case "Focus Heal":
+        if (this.slug && this.state === "Focus") break;
         b.vx = 0;
         break;
       case "Fireball Antic":
@@ -463,30 +622,52 @@ export class SpellControl {
         h.RelinquishControl();
         h.animCtrl.playOverride(this.pd.equipped(28) ? "Slug Down" : "Focus");
         h.env.loop("focus_health_charging", true);
+        h.charms?.onFocusStart();
         break;
       case "Focus":
+        if (this.slug) {
+          // Start MP Drain → Focus S (Start MP is only read once, in Slug Speed)
+          if (!this.refocusing) {
+            this.startMP = this.pd.MPCharge;
+            h.SetSlugHeroBox();
+          }
+          this.focusLines = true;
+          this.focusFx("on");
+          this.startDrain();
+          this.slugMove(0);
+          break;
+        }
         this.startMP = this.pd.MPCharge;
         this.focusLines = true;
+        this.focusFx("on");
         this.startDrain();
         break;
       case "Focus Heal": {
-        this.graceTimer = 0;
+        if (!this.slug) this.graceTimer = 0;
+        else {
+          h.body.vx = 0;
+          h.env.loop("hero_slug_crawl", false);
+        }
         this.refocusing = true;
         h.flash.play("flashFocusHeal");
         this.sfx("focus_health_heal");
         this.stopDrain();
-        h.animCtrl.animator.playFromFrame("Focus Get", 0);
-        h.env.emit("shake", { big: false });
+        h.animCtrl.animator.playFromFrame(this.slug ? `Slug Burst${this.slugSuffix}` : "Focus Get", 0);
+        h.env.emit("shake", "EnemyKillShake");
+        h.fx?.spawn("White Flash R", { x: h.body.x, y: h.body.y, z: KNIGHT_Z - 0.21 });
+        if (!this.healAnim || this.healAnim.dead) this.healAnim = h.fx?.attach("Focus Effects", this.knight, { only: ["Heal Anim"], noParticles: true }) ?? null;
         h.AddHealth(this.pd.equipped(CHARMS.deepFocus) ? 2 : 1);
         break;
       }
       case "Focus Get Finish":
         this.focusOff();
-        h.animCtrl.animator.play("Focus Get Once");
+        h.animCtrl.animator.play(this.slug ? "Slug Up" : "Focus Get Once");
         break;
       case "Focus Cancel":
         this.focusOff();
-        h.animCtrl.animator.play("Focus End");
+        // (released during Focus Start: still the plain Focus End)
+        h.animCtrl.animator.play(this.slug && this.slugging ? "Slug Up" : "Focus End");
+        this.slugging = false;
         break;
       case "Quake Down":
         this.qLanded = false;
@@ -499,66 +680,136 @@ export class SpellControl {
           fall.visible = false;
           fall.cancelOnHit = true;
           this.objects.push(fall);
+          // Q Trail / Q Trail 2 while he falls; Q Charge goes off
+          const lv2 = this.spellLevel >= 2;
+          this.objects = this.objects.filter((o) => o.anim.currentClip?.name !== "Quake Charge");
+          const trail = lv2
+            ? child(new SpellObject(this.lib, "Quake 2 Trail", [], 0, AttackTypes.Spell, { x: 0.09326, y: 1.65238 }, "triggers"), 1.45715, 1.45715, { z: -0.001 })
+            : child(new SpellObject(this.lib, "Quake Dash", [], 0, AttackTypes.Spell, { x: 0.71, y: -8.2 }, "triggers"), 1.8, 2.58, { z: -0.0013, alpha: 0.716 });
+          trail.cancelOnHit = true;
+          this.objects.push(trail);
         }
         break;
       case "Quake Land": {
         // Q Fall Damage off, Q Slam on
         this.objects.length = 0;
         h.body.vx = h.body.vy = 0;
+        this.spellChild("Q Flash Slam");
+        this.playOrbs("Q Orbs");
         const lv2 = this.spellLevel >= 2;
         this.sfx(lv2 ? "hero_void_quake_impact" : "hero_quake_spell_impact");
-        h.env.emit("shake", { big: true });
+        h.env.emit("shake", "BigShake");
         const shaman = this.pd.equipped(CHARMS.shamanStone);
+        const dmgL = lv2 ? (shaman ? 50 : 35) : shaman ? 30 : 20;
+        const dmgR = lv2 && !shaman ? 30 : dmgL;
         // Q Slam / Q Slam 2 "Hit Box Control": both play "Quake Blast"; hits live between its trigger frames
-        const slam = child(new SpellObject(this.lib, "Quake Blast", qSlamHits(lv2 ? -0.59 : -0.17),
-          lv2 ? (shaman ? 50 : 35) : shaman ? 30 : 20, AttackTypes.Spell, lv2 ? { x: 0.085, y: 2.156 } : { x: 0.03, y: 0.822 }, "triggers", 2),
-          lv2 ? 1.7522729 : 1.386, lv2 ? 1.7522729 : 1.386, { unmirrored: true });
-        slam.cancelOnHit = true;
+        const slam = child(new SpellObject(this.lib, "Quake Blast", qSlamHits(lv2 ? -0.59 : -0.17, dmgL, dmgR),
+          dmgL, AttackTypes.Spell, lv2 ? { x: 0.085, y: 2.156 } : { x: 0.03, y: 0.822 }, "triggers", 2),
+          lv2 ? 1.7522729 : 1.386, lv2 ? 1.7522729 : 1.386, { unmirrored: true, z: -0.0014, sprite: lv2 ? [1.64, 1.84] : [1.49, 1.48] });
+        slam.cancelOnHit = !lv2; // (Q Slam 2 has no Deactivate on Hit)
         this.objects.push(slam);
         if (!lv2) {
-          this.objects.push(child(new SpellObject(this.lib, "Quake 1 Pillar", [], 0, AttackTypes.Spell, { x: 0.041, y: 7.54 }, "triggers"), 4.199, 4.199));
+          this.objects.push(child(new SpellObject(this.lib, "Quake 1 Pillar", [], 0, AttackTypes.Spell, { x: 0.041, y: 7.54 }, "triggers"), 4.199, 4.199, { z: -0.0013 }));
         }
         h.animCtrl.animator.play(lv2 ? "Quake Land 2" : "Quake Land");
         break;
       }
       case "Q2 Pillar": {
-        const pillar = child(new SpellObject(this.lib, "Quake 2 Pillar", [], 0, AttackTypes.Spell, { x: -0.14, y: 2.61 }, "triggers"), 2.04, 3.865);
+        const pillar = child(new SpellObject(this.lib, "Quake 2 Pillar", [], 0, AttackTypes.Spell, { x: -0.14, y: 2.61 }, "triggers"), 2.04, 3.865, { z: -0.0013 });
+        this.playOrbs("Q Orbs 2");
         // Q Mega "Hit Box Control" sets the scale to its Init Scale (1.7523), not the prefab's 1.935
         const mega = child(new SpellObject(this.lib, "Quake 2 Mega", Q_MEGA_HITS, 15, AttackTypes.Spell, { x: 0.156, y: 6.22 }, "triggers", 2),
-          1.7522729, 1.7522729, { unmirrored: true });
+          1.7522729, 1.7522729, { unmirrored: true, z: -0.0013, sprite: [1.3, 1.64] });
         this.objects.push(pillar, mega);
         break;
       }
       case "Scream Burst": {
         const lv2 = this.spellLevel >= 2;
-        h.env.emit("shake", { big: true });
+        h.env.emit("shake", "BigShake");
         this.takeMP();
         const shaman = this.pd.equipped(CHARMS.shamanStone);
-        // Scr Heads: "Hit Box Control" (hits between Scream1's trigger frames, unmirrored scale 1.3).
+        // Scr Heads: "Hit Box Control" (hits until Scream1's 2nd trigger frame, unmirrored scale 1.3).
         // Scr Heads 2 has no Hit Box Control: hits are live for the whole Scream2 clip and it mirrors with the Knight.
         // Both are moved to their FSM's "Init Pos".
         const heads = child(new SpellObject(this.lib, lv2 ? "Scream2" : "Scream1", lv2 ? SCR_HEADS2_HITS : SCR_HEADS_HITS,
-          lv2 ? (shaman ? 30 : 20) : shaman ? 20 : 13, AttackTypes.Spell, lv2 ? { x: 0, y: 4.74 } : { x: 0, y: 2.59 }, lv2 ? "always" : "triggers", 1.5),
-          lv2 ? 2.5203242 : 1.3, lv2 ? 2.5203242 : 1.3, { unmirrored: !lv2 });
+          lv2 ? (shaman ? 30 : 20) : shaman ? 20 : 13, AttackTypes.Spell, lv2 ? { x: 0, y: 4.74 } : { x: 0, y: 2.59 }, lv2 ? "always" : "untilSecondTrigger", 1.5),
+          lv2 ? 2.5203242 : 1.3, lv2 ? 2.5203242 : 1.3, { unmirrored: !lv2, z: 0.001, sprite: lv2 ? [1.54, 1.45] : [1.29, 1.51] });
         heads.cancelOnHit = true;
-        // Scr Base / Scr Base 2: "Init Pos", then unparented
-        const base = child(new SpellObject(this.lib, lv2 ? "Scream2 Base" : "Scream1 Base", [], 0, AttackTypes.Spell, lv2 ? { x: 0, y: 1.03 } : { x: 0, y: 0.34 }, "triggers"),
-          lv2 ? 3.138 : 1.6, lv2 ? 3.138 : 1.6, { unparent: true });
-        this.objects.push(base, heads);
+        // (Scr Base is only switched on by the Abyss Shriek pickup's Scream Burst 3)
+        this.objects.push(heads);
+        this.playOrbs("Scr Orbs");
+        if (lv2) this.playOrbs("Scr Orbs 2");
+        this.roarLines(h.body.x, h.body.y + (lv2 ? 3 : 2));
         h.animCtrl.animator.play(lv2 ? "Scream 2" : "Scream");
         break;
       }
       case "Scream End":
-        h.animCtrl.animator.play("Scream End");
+        h.animCtrl.animator.play(this.spellLevel >= 2 ? "Scream End 2" : "Scream End");
         break;
     }
   }
 
+  /** Roar Wave Emitter Scream (No Waves): only its lines, ×6 over 0.15 s twice, then destroyed. */
+  private roarLines(x: number, y: number) {
+    const i = this.hero.fx?.spawn("Roar Wave Emitter Scream", { x, y, z: KNIGHT_Z }, { only: ["lines"], life: 0.3 });
+    const p = i?.part("lines");
+    if (!i || !p) return;
+    i.onUpdate = (_, f) => {
+      const a = f.age / 0.15, k = a < 1 ? 1 + 5 * a : 6 * (1 + 5 * Math.min(1, a - 1));
+      p.scale = [k, k];
+    };
+  }
+
+  // ---- Shape of Unn: Focus S / Focus Left / Focus Right
+
+  private get slug() {
+    return this.pd.equipped(28);
+  }
+  private slugDir: -1 | 0 | 1 = 0;
+  private slugging = false;
+
+  /** Anim Check: the slug wears Baldur Shell and Spore Shroom. */
+  private get slugSuffix() {
+    const s = (this.pd.equipped(CHARMS.baldurShell) ? "B" : "") + (this.pd.equipped(17) ? "S" : "");
+    return s && ` ${s}`;
+  }
+
+  private slugMove(dir: -1 | 0 | 1) {
+    const h = this.hero, quick = this.pd.equipped(CHARMS.quickFocus);
+    this.slugDir = dir;
+    this.slugging = true;
+    h.env.loop("hero_slug_crawl", dir !== 0);
+    h.body.vx = dir * (quick ? 12 : 6);
+    if (!dir) {
+      h.animCtrl.animator.play(`Slug Idle${this.slugSuffix}`);
+      return;
+    }
+    // Turn Anim: the turn clip only when he faces the other way
+    const turn = h.body.scaleX > 0 === dir > 0;
+    h.animCtrl.animator.play(`Slug ${turn ? "Turn" : "Walk"}${this.slugSuffix}${quick ? " Quick" : ""}`);
+    if (dir < 0) h.FaceLeft();
+    else h.FaceRight();
+  }
+
+  private updateSlug() {
+    const a = this.hero.input.actions;
+    if (this.slugDir === 0) {
+      if (a.right.isPressed) this.slugMove(1);
+      else if (a.left.isPressed) this.slugMove(-1);
+    } else if (!(this.slugDir > 0 ? a.right : a.left).isPressed) this.slugMove(0);
+  }
+
   private focusOff() {
     const h = this.hero;
-    h.ResetHeroBoxSize(); // Focus Get Finish 2 / Focus Cancel 2: SetBoxCollider2DSize(Hero Box)
+    h.charms?.onFocusEnd();
+    if (this.slug) {
+      h.body.vx = 0;
+      h.env.loop("hero_slug_crawl", false);
+      h.ResetHeroBoxSize();
+    }
     h.cState.focusing = false;
     this.focusLines = false;
+    this.focusFx("end");
     this.stopDrain();
     h.env.loop("focus_health_charging", false);
   }
@@ -566,7 +817,7 @@ export class SpellControl {
   private graceCheck() {
     // Grace Check / First Grace Check: refund the MP spent this charge if released early
     const grace = this.refocusing ? 0.45 : 0.2;
-    if (!(this.graceTimer > grace)) this.pd.MPCharge = this.startMP;
+    if (!(this.graceTimer > grace)) this.hero.SetMPCharge(this.startMP);
     this.go("Focus Cancel");
   }
 
@@ -574,6 +825,8 @@ export class SpellControl {
     const h = this.hero;
     h.cState.freezeCharge = false;
     this.focusLines = false;
+    this.focusFx("off");
+    h.charms?.onHeroFocusEnd();
     h.RegainControl();
     h.animCtrl.releaseOverride();
     // Back In?: keep focusing while the button is still held (unless HP was filled)
@@ -605,6 +858,7 @@ export class SpellControl {
       this.hero.TakeMP(1);
       if (this.drained === 33) {
         // "HeroCtrl-FocusCompleted" → FOCUS COMPLETED → Spore Cloud → Set HP Amount → Focus Heal
+        this.hero.charms?.onFocusCompleted();
         this.go("Focus Heal");
       }
     }
@@ -637,14 +891,19 @@ export class SpellControl {
     // Fireball Top spawns the ball at (+/-1.168, -0.543); Fireball2 Top at (+/-0.7, -0.543)
     fb.x = h.body.x + (this.spellLevel >= 2 ? 0.7 : 1.1683) * dir;
     fb.y = h.body.y - 0.5428;
-    this.fireballs.push(fb);
-    const blast = new SpellObject(this.lib, this.spellLevel >= 2 ? "Blast Lv2" : "Blast", [], 0, AttackTypes.Spell, null, "triggers");
-    blast.x = h.body.x + 1.1683 * dir;
-    blast.y = h.body.y - 0.5428;
-    blast.scaleX = dir;
-    this.objects.push(blast);
-    this.sfx("hero_fireball");
-    h.env.emit("shake", { big: false });
+    fb.onWallImpact = () => h.env.emit("shake", "AverageShake");
+    const flukes = h.charms?.castFlukes(this.spellLevel, dir);
+    const lv2 = this.spellLevel >= 2;
+    if (!flukes) {
+      this.fireballs.push(fb);
+      const fx = h.fx?.create(lv2 ? "Fireball2 Spiral" : "Fireball", () => ({ x: fb.x, y: fb.y, z: fb.z, sx: fb.scaleX, sy: fb.scaleY }), { life: Infinity });
+      if (fx?.parts[0]) fx.parts[0].shown = false; // the ball is drawn by the spell object
+      fb.fx = fx ?? null;
+    }
+    // Fireball Top / Fireball2 Top at the Knight: blast, white flash, particles
+    h.fx?.spawn(lv2 ? "Fireball2 Top" : "Fireball Top", { x: h.body.x, y: h.body.y, z: KNIGHT_Z }, { scale: [dir, 1], life: 2 });
+    if (!flukes) this.sfx("hero_fireball");
+    h.env.emit("shake", "AverageShake");
     this.go("Fireball Recoil");
   }
 
@@ -653,11 +912,12 @@ export class SpellControl {
     this.spellLevel = this.pd.quakeLevel;
     this.quakeAnticSpeed = h.cState.onGround ? 11 : 0;
     this.sfx("hero_quake_spell_prepare");
+    h.env.emit("shake", "EnemyKillShake");
     h.CancelParryInvuln();
     h.RelinquishControl();
     h.AffectedByGravityPublic(false);
     h.animCtrl.playOverride("Quake Antic");
-    const charge = child(new SpellObject(this.lib, "Quake Charge", [], 0, AttackTypes.Spell, { x: -0.612, y: 0.373 }, "triggers"), 3, 3);
+    const charge = child(new SpellObject(this.lib, "Quake Charge", [], 0, AttackTypes.Spell, { x: -0.612, y: 0.373 }, "triggers"), 3, 3, { z: -0.0013, alpha: 0.728 });
     charge.cancelOnHit = true;
     this.objects.push(charge);
     this.go("Quake Antic");
@@ -699,14 +959,17 @@ export class SpellControl {
     const out: SpellHitEvent[] = [];
     for (const o of [...this.objects, ...this.fireballs]) {
       if (!o.hitActive || o.damage <= 0) continue;
-      for (const w of o.worldPolys()) out.push({ poly: w.poly, damage: o.damage, direction: w.dir, attackType: o.attackType, magnitude: o.magnitude, source: { x: o.x, y: o.y } });
+      o.worldPolys().forEach((w, i) => out.push({
+        poly: w.poly, damage: w.damage, direction: w.dir, attackType: o.attackType, magnitude: o.magnitude, source: { x: o.x, y: o.y },
+        tag: "Hero Spell", key: `spell ${o.id}/${i}`,
+      }));
     }
     return out;
   }
 
-  draw(v: View) {
-    for (const o of this.objects) o.draw(v, this.lib);
-    for (const f of this.fireballs) f.draw(v, this.lib);
+  drawables(ox: number, oy: number): Drawable[] {
+    return [...this.objects, ...this.fireballs].filter((o) => o.visible)
+      .map((o) => ({ sortLayer: 0, order: 0, z: o.z, draw: (v) => o.draw(v, this.lib, ox, oy) }));
   }
 
   drawDebug(v: View) {

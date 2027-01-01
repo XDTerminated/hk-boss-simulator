@@ -351,7 +351,7 @@ def export_hud(out):
     img.save(os.path.join(d, "soul_orb_eyes.png"), optimize=True)
     static_meta["soul_orb_eyes"] = {"file": "soul_orb_eyes.png", **meta}
     for sp in ("soul_orb_glow0000", "soul_orb_glow0015", "vignette_low_health", "light_effect_v02",
-               "white_light", "overcharm_backboard"):
+               "white_light", "overcharm_backboard", "Dream_Nail_Dialogue_Backboard", "pop_up_backboard"):
         static_meta[sp] = save_sprite(sp, os.path.join(d, sp + ".png"))
     # the liquid's material (AlphaMask shader) uses this texture's alpha, mapped onto the "mask" quad
     for o in objs(RES).values():
@@ -841,7 +841,7 @@ def export_text(out):
     """Full decrypted English sheets used by the UI, for reference (small)."""
     d = os.path.join(out, "text")
     os.makedirs(d, exist_ok=True)
-    for sheet in ("EN_UI", "EN_Journal", "EN_MainMenu", "EN_Titles", "EN_Prompts"):
+    for sheet in ("EN_UI", "EN_Journal", "EN_MainMenu", "EN_Titles", "EN_Prompts", "EN_Enemy Dreams"):
         with open(os.path.join(d, sheet + ".json"), "w", encoding="utf-8") as fh:
             json.dump(lang_sheet(sheet), fh, indent=0, ensure_ascii=False, sort_keys=True)
 

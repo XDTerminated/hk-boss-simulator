@@ -154,21 +154,42 @@ registerAction("SetGameObject", class extends EveryFrame {
 
 registerAction("EaseFloat", class extends Action {
   private t = 0;
+  private delay = 0;
+  private running = false;
+  private finishNext = false;
+  /** EaseFloat.OnEnter keeps them: fromValue is often the eased variable itself. */
+  private from = 0;
+  private to = 0;
   onEnter() {
+    this.from = this.get<number>("fromValue");
+    this.to = this.get<number>("toValue");
     this.t = 0;
+    this.delay = this.get<number>("delay", 0) ?? 0;
+    this.running = this.finishNext = false;
     this.set("floatVariable", this.get("fromValue"));
   }
   onUpdate() {
+    // EaseFsmAction.OnUpdate: the delay is counted down to below 0 (at least one Update) before the ease starts
+    if (!this.running) {
+      if (this.delay >= 0) {
+        this.delay -= this.raw<boolean>("realTime") ? Time.unscaledDeltaTime : Time.deltaTime;
+        return;
+      }
+      this.running = true;
+    }
+    // EaseFloat.OnUpdate: finishes on the Update after the target was reached
+    if (this.finishNext) {
+      this.finish();
+      this.event(this.ev("finishEvent"));
+      return;
+    }
     const dur = this.get<number>("time");
     this.t += this.raw<boolean>("realTime") ? Time.unscaledDeltaTime : Time.deltaTime;
     const k = Math.min(1, this.t / dur);
-    const from = this.get<number>("fromValue"), to = this.get<number>("toValue");
+    const { from, to } = this;
     const e = this.raw<boolean>("reverse") ? 1 - k : k; // easeType 21 = linear (only one used so far)
     this.set("floatVariable", from + (to - from) * e);
-    if (k >= 1) {
-      this.finish();
-      this.event(this.ev("finishEvent"));
-    }
+    if (k >= 1) this.finishNext = true;
   }
 });
 
@@ -653,15 +674,24 @@ registerAction("SetMeshRenderer", class extends Action {
 
 // ------------------------------------------------------------- collisions
 
-/** CheckCollisionSide(+Enter): raycasts 0.08 out of each side of the collider bounds. */
+/**
+ * CheckCollisionSide(+Enter): raycasts 0.08 out of each side of the collider bounds. The Stay variant also re-checks
+ * every Update while any side was last found touching; the hit flags live in the action's FsmBools (even when they are
+ * None) and survive leaving the state, so re-entering e.g. Gruz's Charge next to a wall ends it without a new contact.
+ */
 abstract class CollisionSideBase extends Action {
   private handler = (c: ContactEvent) => this.onContact(c);
   abstract readonly enter: boolean;
+  private hits: Record<string, boolean> = {};
   onEnter() {
     (this.enter ? this.owner.onCollisionEnter : this.owner.onCollisionStay).add(this.handler);
   }
   onExit() {
     (this.enter ? this.owner.onCollisionEnter : this.owner.onCollisionStay).delete(this.handler);
+  }
+  onUpdate() {
+    if (this.enter || !Object.values(this.hits).some(Boolean)) return;
+    this.checkTouching(this.raw<boolean>("otherLayer") ? this.raw<number>("otherLayerNumber") : 8);
   }
   private onContact(c: ContactEvent) {
     const otherLayer = this.raw<boolean>("otherLayer");
@@ -684,6 +714,7 @@ abstract class CollisionSideBase extends Action {
       if (this.isNone(boolName) && !this.ev(evName)) return;
       let r = false;
       for (const o of rays) if (hit(o, dir)) { r = true; break; }
+      this.hits[boolName] = r;
       this.set(boolName, r);
       if (r) this.event(this.ev(evName));
     };
@@ -773,7 +804,7 @@ registerAction("SetInvincible", class extends Action {
     const go = this.ownerTarget("target");
     if (go?.health) {
       go.health.invincible = this.get<boolean>("Invincible");
-      go.health.invincibleFromDirection = this.get<number>("InvincibleFromDirection", 0);
+      if (!this.isNone("InvincibleFromDirection")) go.health.invincibleFromDirection = this.get<number>("InvincibleFromDirection", 0);
     }
     this.finish();
   }
@@ -939,15 +970,11 @@ registerAction("SpawnBlood", class extends Action {
 });
 
 registerAction("SpawnBloodTime", class extends Action {
-  private t = 0;
-  onEnter() {
-    this.t = 0;
-  }
+  private next = 0; // nextSpawnTime: the first Update spawns at once
   onUpdate() {
-    this.t += Time.deltaTime;
-    if (this.t >= this.get<number>("delay", 0.1)) {
-      this.t = 0;
+    if (Time.time > this.next) {
       spawnBlood(this);
+      this.next = Time.time + this.get<number>("delay", 0.1);
     }
   }
 });

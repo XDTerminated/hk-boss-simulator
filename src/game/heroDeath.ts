@@ -3,7 +3,7 @@
 // Corpse Nail Hero, Corpse Head (+ skull chips), the Shade child, Death Crack / Hit Crack, and the particle children.
 //
 // Sources (resources.assets): Hero Death #7512 (child of Knight, local (0.21, 0, 0)), FSM dump
-// reference/fsm/knight/death/Hero Death__Hero Death Anim.json, prefabs Corpse Head #6436 ("Corpse Head Control"),
+// "Hero Death Anim" FSM (resources.assets), prefabs Corpse Head #6436 ("Corpse Head Control"),
 // Corpse Nail Hero #6648 ("FSM", ObjectBounce, SpinSelf), skull_chip1/2 #4188/#4740, Shade library #22801.
 // Art: tools/export_hero_death.py (effects/death) and export_tk2d.py 22801 (knight_shade).
 import { assetUrl, HEADLESS, loadImage } from "../engine/assets";
@@ -23,9 +23,13 @@ export interface HeroDeathEnv {
   co: CoroutineRunner;
   fx: FxLayer;
   sfx(name: string, volume?: number): void;
-  cameraShake(mag: number, time: number): void;
+  shake: { event(name: string): void; setVar(name: string, on: boolean): void };
   /** GameManager.FreezeMoment(int) */
   freezeMomentType(type: number): void;
+  /** Geo Counter: TO ZERO. */
+  geoToZero(): void;
+  /** [Drain Soul] tells the HUD. */
+  soulLost(): void;
   /** "End": DEATH → Knight/HeroLight + Vignette FSMs. */
   lightDeath(): void;
   /** Sorting layer "Over" (Death Crack, Hit Crack, Particle Wave renderers). */
@@ -241,9 +245,9 @@ export class HeroDeath {
   private *fsm(): Coroutine {
     const env = this.env;
     // Map Zone → Break Glass HP/Geo/Attack → Break Msg → Remove Geo → Limit Soul → Set Shade → … → Time Passes:
-    // fragile charm breaking, geo, shade placement and the soul limiter are save-file bookkeeping (not modelled).
+    // fragile charm breaking, shade placement and the soul limiter are save-file bookkeeping (not modelled).
     // [Initiate]
-    env.cameraShake(0.15, 0.15); // EnemyKillShake → CameraShake FSM
+    env.shake.event("EnemyKillShake");
     env.freezeMomentType(0); // GameManager.FreezeMoment(0) = FreezeMoment(0.01, 0.35, 0.1, 0)
     env.sfx("hero_death_extra_details");
     // [Start] Tk2dPlayAnimation "Death", SetMeshRenderer on, Tk2dPlayFrame 0, Shade off
@@ -254,8 +258,10 @@ export class HeroDeath {
     // TransitionToAudioSnapshot Silent (1 s) immediately followed by Normal (0.5 s): net effect Normal.
     yield* waitSeconds(0.5);
     // [Notify Geo Counter] (TO ZERO) → [Drain Soul]
+    env.geoToZero();
     env.playerData.MPCharge = 0;
     env.playerData.MPReserve = 0;
+    env.soulLost();
     // [Blow] FlingObjectsFromGlobalPool Corpse Nail Hero ×1, speed 18–22, angle 50–130; MedRumble; RumblingMed = true
     this.flingNail();
     this.rumbling = true;
@@ -380,7 +386,7 @@ export class HeroDeath {
   // ---- Update (scaled dt): particle emitters, rumble, Death Crack animator
 
   update(dt: number) {
-    if (this.rumbling) this.env.cameraShake(0.12, 0.1); // CameraShake "RumblingMed"
+    this.env.shake.setVar("RumblingMed", this.rumbling);
     this.crackT += dt;
     // ParticleSystems (Particle Wave and Shade Particles play on awake; Ash L/R from the FSM)
     this.pw?.update(dt);

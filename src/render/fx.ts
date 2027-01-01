@@ -2,7 +2,7 @@
 // tk2d effects come from public/extracted/effects/hit (resources.assets library #21298).
 import { loadImage } from "../engine/assets";
 import { SpriteAnimator, type SpriteLibrary, type SpriteFx } from "../engine/tk2d";
-import type { View } from "./view";
+import type { Drawable } from "./view";
 
 interface Tk2dFx {
   kind: "tk2d";
@@ -12,6 +12,8 @@ interface Tk2dFx {
   sx: number; sy: number; rot: number; faceVelocity: boolean;
   color?: [number, number, number, number];
   z: number;
+  /** sortingOrder (tk2d renderLayer) */
+  order: number;
 }
 
 /** Hit Crack: Animator clip "hit_crack_simple" decoded from the game (3 sprites, scale + alpha curves). */
@@ -26,6 +28,9 @@ export class FxLayer {
   private list: Fx[] = [];
   private crack: { img: HTMLImageElement[]; meta: { w: number; h: number; ppu: number }[] } | null = null;
   private waveImg: { img: HTMLImageElement; w: number; h: number; ppu: number } | null = null;
+
+  /** Sorting layer "Over". */
+  overLayer = 13;
 
   constructor(readonly lib: SpriteLibrary | null) {}
 
@@ -51,11 +56,11 @@ export class FxLayer {
   }
 
   /** Spawn a tk2d effect clip from the hit-effects library. */
-  play(clip: string, x: number, y: number, o: Partial<Pick<Tk2dFx, "vx" | "vy" | "sx" | "sy" | "rot" | "faceVelocity" | "color" | "z">> = {}) {
+  play(clip: string, x: number, y: number, o: Partial<Pick<Tk2dFx, "vx" | "vy" | "sx" | "sy" | "rot" | "faceVelocity" | "color" | "z" | "order">> = {}) {
     if (!this.lib || !this.lib.clips.has(clip)) return;
     const anim = new SpriteAnimator(this.lib);
     anim.playFromFrame(clip, 0);
-    this.list.push({ kind: "tk2d", anim, lib: this.lib, x, y, vx: 0, vy: 0, sx: 1, sy: 1, rot: 0, faceVelocity: false, z: -0.01, ...o });
+    this.list.push({ kind: "tk2d", anim, lib: this.lib, x, y, vx: 0, vy: 0, sx: 1, sy: 1, rot: 0, faceVelocity: false, z: -0.01, order: 0, ...o });
   }
 
   /** Knight/Effects/Damage Effect "Hit Crack" (local y −0.5, random rotation ±15°). */
@@ -63,15 +68,14 @@ export class FxLayer {
     this.list.push({ kind: "crack", x, y: y - 0.5, rot: ((Math.random() * 30 - 15) * Math.PI) / 180, t: 0 });
   }
 
-  /** "Knight Damage" FSM: 2–3 of each GhostDark slash flung left (140–220°) and right (−40–40°) at 20–35. */
+  /** "Knight Damage" FSM (the crack and the particles are in hero/moveFx.ts): 2–3 of each GhostDark slash flung left (140–220°) and right (−40–40°) at 20–35. */
   heroDamage(x: number, y: number) {
-    this.hitCrack(x, y);
     const fling = (clip: string, a0: number, a1: number) => {
       const n = 2 + Math.floor(Math.random() * 2);
       for (let i = 0; i < n; i++) {
         const a = ((a0 + Math.random() * (a1 - a0)) * Math.PI) / 180;
         const sp = 20 + Math.random() * 15;
-        this.play(clip, x, y, { vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, sx: 2, sy: 2, faceVelocity: true, color: [0, 0, 0, 1], z: -0.02 });
+        this.play(clip, x, y, { vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, sx: 2, sy: 2, faceVelocity: true, color: [0, 0, 0, 1], z: 0.0039 });
       }
     };
     fling("Slash Ghost 1", 140, 220);
@@ -80,8 +84,19 @@ export class FxLayer {
     fling("Slash Ghost 2", -40, 40);
   }
 
-  /** HealthManager nail hit: strikeNailPrefab + slashImpactPrefab at the midpoint, rotated by direction. */
-  nailImpact(x: number, y: number, dir: number) {
+  /** "Strike Nail R": clip "Sword" at a random rotation and 2.5–3× (RandomRotation, RandomScale). */
+  strike(x: number, y: number, z: number) {
+    const s = 2.5 + Math.random() * 0.5;
+    this.play("Sword", x, y, { z, sx: s, sy: s, rot: Math.random() * Math.PI * 2 });
+  }
+
+  /** "Block Hit" / "Block Hit v2": clip "Block" ×1.5, sorting order 1. */
+  block(x: number, y: number, deg: number, z = 0) {
+    this.play("Block", x, y, { z, sx: 1.5, sy: 1.5, rot: (deg * Math.PI) / 180, order: 1 });
+  }
+
+  /** HealthManager nail hit: slashImpactPrefab at the midpoint, rotated by direction. */
+  nailImpact(x: number, y: number, dir: number, z = 0) {
     const r = (deg: number) => (deg * Math.PI) / 180;
     const rnd = (a: number, b: number) => a + Math.random() * (b - a);
     let rot = 0, sx = 1.5;
@@ -89,7 +104,7 @@ export class FxLayer {
     else if (dir === 0) rot = r(rnd(340, 380));
     else if (dir === 1) rot = r(rnd(70, 110));
     else rot = r(rnd(250, 290));
-    this.play(Math.random() < 0.5 ? "Slash Impact 1" : "Slash Impact 2", x, y, { sx, sy: 1.5, rot });
+    this.play("Slash Impact 1", x, y, { z, sx, sy: 1.5, rot });
   }
 
   update(dt: number) {
@@ -115,18 +130,23 @@ export class FxLayer {
     this.list = this.list.filter((f) => (f.kind === "crack" ? f.t < 0.25 : f.kind === "wave" ? f.timer <= 1 : f.anim.playing));
   }
 
-  draw(v: View) {
-    const ctx = v.ctx;
-    for (const f of this.list) {
-      v.setDepth(f.kind === "crack" ? -0.03 : f.kind === "wave" ? 0.1 : f.z);
-      if (f.kind === "crack") this.drawCrack(ctx, f);
-      else if (f.kind === "wave") this.drawWave(ctx, f);
-      else {
-        const rot = f.faceVelocity ? Math.atan2(f.vy, f.vx) : f.rot;
-        const fx: SpriteFx | undefined = f.color ? { color: f.color } : undefined;
-        f.lib.draw(ctx, f.anim.spriteFrame, f.x, f.y, f.sx, f.sy, 1, fx, rot);
-      }
-    }
+  drawables(): Drawable[] {
+    return this.list.map((f) => {
+      const z = f.kind === "crack" ? 0.004 : f.kind === "wave" ? 0.1 : f.z;
+      return {
+        sortLayer: f.kind === "crack" ? this.overLayer : 0, order: f.kind === "crack" ? 2 : f.kind === "tk2d" ? f.order : 0, z,
+        draw: (v) => {
+          v.setDepth(z);
+          if (f.kind === "crack") this.drawCrack(v.ctx, f);
+          else if (f.kind === "wave") this.drawWave(v.ctx, f);
+          else {
+            const rot = f.faceVelocity ? Math.atan2(f.vy, f.vx) : f.rot;
+            const fx: SpriteFx | undefined = f.color ? { color: f.color } : undefined;
+            f.lib.draw(v.ctx, f.anim.spriteFrame, f.x, f.y, f.sx, f.sy, 1, fx, rot);
+          }
+        },
+      };
+    });
   }
 
   private drawWave(ctx: CanvasRenderingContext2D, f: WaveFx) {

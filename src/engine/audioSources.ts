@@ -1,5 +1,5 @@
 // AudioSource settings of the objects that make sound in the fights, exported from the game's assets
-// (resources.assets prefabs, level40 Crossroads_04, level46/48 Crossroads_10). See reference/audio_spatial_notes.md.
+// (resources.assets prefabs, level40 Crossroads_04, level46/48 Crossroads_10).
 import { type AudioSourceSpec, type Curve, Rolloff } from "./spatial";
 
 const ONE: Curve = [[0, 1, 0, 0]];
@@ -90,15 +90,15 @@ const AT_KNIGHT: HeroSoundSource = { spec: AUDIO_PLAYER_ACTOR, follow: false };
 const HERO_2D: HeroSoundSource = { spec: KNIGHT_SOUNDS_2D, follow: true };
 const HERO_SOUNDS_BY_CLIP: Record<string, HeroSoundSource> = {
   // HeroController.audioSource.PlayOneShot (mantis claw, double jump, shadow dash, blocker, nail art complete)
-  hero_mantis_claw: ON_KNIGHT, blocker_impact: ON_KNIGHT, hero_wings: ON_KNIGHT, hero_shade_dash_1: ON_KNIGHT,
-  hero_shade_dash_2: ON_KNIGHT, hero_nail_art_charge_complete: ON_KNIGHT,
+  hero_mantis_claw: ON_KNIGHT, hero_blocker_charm_block: ON_KNIGHT, hero_wings: ON_KNIGHT, hero_shade_dash_1: ON_KNIGHT,
+  hero_shade_dash_2: ON_KNIGHT, hero_shade_dash_charge_pt_1: ON_KNIGHT, hero_shade_dash_charge_pt_2: ON_KNIGHT, hero_nail_art_charge_complete: ON_KNIGHT,
   // Spell Control / Nail Arts / Superdash AudioPlay(Simple) on the owner (the Knight)
   hero_quake_spell_prepare: ON_KNIGHT, hero_quake_spell_impact: ON_KNIGHT, hero_void_quake_impact: ON_KNIGHT,
   hero_scream_spell: ON_KNIGHT, hero_void_scream_spell: ON_KNIGHT, hero_quake_spell_dash: ON_KNIGHT,
   hero_nail_art_great_slash: ON_KNIGHT, hero_super_dash_ready: ON_KNIGHT, hero_super_dash_burst: ON_KNIGHT,
   hero_super_dash_air_brake: ON_KNIGHT, hero_super_dash_impact_wall: ON_KNIGHT,
   // AudioPlayerOneShotSingle(Audio Player Actor) at the Knight / Fireball Top
-  focus_health_heal: AT_KNIGHT, hero_fireball: AT_KNIGHT, hero_fluke_cast: AT_KNIGHT, hero_nail_art_cyclone_slash_long: AT_KNIGHT,
+  focus_health_heal: AT_KNIGHT, focus_ready: AT_KNIGHT, hero_fireball: AT_KNIGHT, hero_fluke_cast: AT_KNIGHT, hero_nail_art_cyclone_slash_long: AT_KNIGHT,
   // Charm Effects/Fury "Activate": Audio Player UI
   hero_fury_charm_burst: { spec: AUDIO_PLAYER_UI, follow: false },
   // looping sources on Knight children

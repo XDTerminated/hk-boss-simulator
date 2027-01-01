@@ -1,6 +1,7 @@
 """Shared helpers for reading Hollow Knight's Unity assets with UnityPy.
 
-Reads from the local Steam install. Set HK_DIR / HK_MANAGED to override paths.
+Reads from the local Steam install (Windows, macOS and Linux default locations). Set HK_DIR to the
+"Hollow Knight" install folder and/or HK_MANAGED to override paths.
 HK_MANAGED should point at a folder of *vanilla* managed DLLs (the modding API
 replaces Assembly-CSharp.dll, which can change serialized layouts).
 """
@@ -9,8 +10,32 @@ import struct
 import UnityPy
 from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
 
-HK_DIR = os.environ.get("HK_DIR", r"C:\Program Files (x86)\Steam\steamapps\common\Hollow Knight")
-DATA_DIR = os.path.join(HK_DIR, "hollow_knight_Data")
+# Where Unity keeps the player data inside the install, per platform build.
+_DATA_SUBDIRS = (
+    "hollow_knight_Data",  # Windows, Linux
+    os.path.join("hollow_knight.app", "Contents", "Resources", "Data"),  # macOS
+)
+_STEAM_COMMON = (
+    r"C:\Program Files (x86)\Steam\steamapps\common",
+    "~/Library/Application Support/Steam/steamapps/common",
+    "~/.steam/steam/steamapps/common",
+    "~/.local/share/Steam/steamapps/common",
+)
+
+
+def _find_install():
+    """-> (install dir, data dir). HK_DIR wins; otherwise the default Steam libraries are searched."""
+    env = os.environ.get("HK_DIR")
+    roots = [env] if env else [os.path.join(os.path.expanduser(c), "Hollow Knight") for c in _STEAM_COMMON]
+    for root in roots:
+        for sub in _DATA_SUBDIRS:
+            data = os.path.join(root, sub)
+            if os.path.exists(os.path.join(data, "globalgamemanagers")):
+                return root, data
+    raise SystemExit("Hollow Knight install not found (set HK_DIR to its folder). Looked in:\n  " + "\n  ".join(roots))
+
+
+HK_DIR, DATA_DIR = _find_install()
 HK_MANAGED = os.environ.get("HK_MANAGED", os.path.join(DATA_DIR, "Managed"))
 
 _generator = None

@@ -4,14 +4,22 @@
 // Audio, particles, vibration, scene transitions, spells, damage and focus are not ported yet.
 
 import type { Coroutine, CoroutineHandle, CoroutineRunner } from "../engine/coroutine";
+import type { AudioPos } from "../engine/audio";
 import type { Input } from "../engine/input";
 import { Body, type Collider, type ContactEvent, FIXED_DT, Layer, layerMask, type Vec2, type World } from "../engine/physics";
 import type { SpriteLibrary } from "../engine/tk2d";
 import { SpriteFlash } from "../engine/spriteFlash";
 import { Time } from "../engine/time";
+import type { PrefabFx } from "../render/prefabFx";
 import type { View } from "../render/view";
 import { HC, HERO_BOX, INVUL_PULSE, KNIGHT_BODY, SLASHES } from "./constants";
+import type { CharmEffects } from "./charms";
+import type { Xform } from "./charmParticles";
+import { KNIGHT_Z } from "../engine/audioSources";
 import { HeroAnimationController } from "./heroAnimation";
+import type { DreamNail } from "./dreamNail";
+import { NailArts } from "./nailArts";
+import type { SuperDash } from "./superDash";
 import { NailSlash } from "./nailSlash";
 import { PlayerData } from "./playerData";
 import type { SpellControl } from "./spells";
@@ -19,7 +27,7 @@ import { ActorStates, CHARMS } from "./states";
 
 export { ActorStates, CHARMS };
 
-enum CollisionSide { top, left, right, bottom }
+export enum CollisionSide { top, left, right, bottom }
 enum AttackDirection { normal, upward, downward }
 
 const TERRAIN = layerMask(Layer.TERRAIN); // 256
@@ -62,6 +70,7 @@ export class HeroControllerStates {
   nailCharging = false;
   freezeCharge = false;
   superDashing = false;
+  superDashOnWall = false;
   recoilFrozen = false;
   invulnerable = false;
   dead = false;
@@ -79,6 +88,8 @@ export interface HeroEnv {
   /** GameManager.FreezeMoment(rampDown, wait, rampUp, targetSpeed) */
   freezeMoment(down: number, wait: number, up: number, target: number): Coroutine;
   sfx(name: string, volume?: number): void;
+  /** One-shot on a spawned audio player that follows `at` (read live). */
+  sfxAt(name: string, at: AudioPos): { stop(): void } | null;
   /** Looping AudioSource on the Knight (footsteps, wall slide, falling). */
   loop(name: string, playing: boolean): void;
   emit(event: HeroEvent, data?: unknown): void;
@@ -95,7 +106,7 @@ export const HERO_SOUNDS = {
   MANTIS_CLAW: "hero_mantis_claw",
   SOFT_LANDING: "hero_land_soft",
   HARD_LANDING: "hero_land_hard mono test",
-  TAKE_HIT: "hero_damage",
+  TAKE_HIT: "hero_damage_less_harsh",
   FOOTSTEPS_RUN: "hero_run_footsteps_stone",
   FOOTSTEPS_WALK: "hero_walk_footsteps_stone",
   WALLSLIDE: "hero_wall_slide",
@@ -103,9 +114,12 @@ export const HERO_SOUNDS = {
   SLASH: "sword_3",
   ALT_SLASH: "sword_4",
   DOWN_SLASH: "sword_2",
+  NAIL_ART_CHARGE: "hero_nail_art_charge_initiate",
+  NAIL_ART_READY: "hero_nail_art_charge_loop",
 } as const;
 
-export type HeroEvent = "damaged" | "healed" | "death" | "soul" | "landHard" | "shake" | "thunk";
+export type HeroEvent = "damaged" | "healed" | "death" | "soul" | "landHard" | "shake" | "thunk" | "artCharged" | "quakeCam"
+  | "jump" | "wallJump" | "doubleJump" | "softLand" | "dash" | "leaveGround" | "damageEffect";
 
 interface Thunk { dir: AttackDirection; timer: number; hit: boolean }
 
@@ -116,6 +130,13 @@ export class HeroController {
   readonly animCtrl: HeroAnimationController;
   readonly slashes: Record<keyof typeof SLASHES, NailSlash>;
   readonly flash = new SpriteFlash();
+  /** Effect prefabs (null without exported art); nothing in them affects the fight. */
+  fx: PrefabFx | null = null;
+  /** His transform as it is drawn (the fight interpolates it between physics steps). */
+  drawn: () => Xform = () => ({ x: this.body.x, y: this.body.y, z: KNIGHT_Z, sx: this.body.scaleX, sy: 1 });
+  /** HeroAudioController is playing the run footsteps (run effect). */
+  footsteps = false;
+  private fallTrailGenerated = false;
 
   hero_state = ActorStates.idle;
   prev_hero_state = ActorStates.idle;
@@ -131,6 +152,7 @@ export class HeroController {
   private dash_timer = 0;
   private attack_time = 0;
   private attack_cooldown = 0;
+  private nailChargeTimer = 0;
   private altAttackTime = -Infinity;
   private lookDelayTimer = 0;
   private bounceTimer = 0;
@@ -201,6 +223,34 @@ export class HeroController {
   readonly input: Input;
   /** Spell Control FSM port (set by the fight once the spell effects are loaded). */
   spells: SpellControl | null = null;
+  /** Charm Effects and the objects they spawn (set by the fight). */
+  charms: CharmEffects | null = null;
+  /** Superdash and Dream Nail FSM ports (set by the fight). */
+  superDash: SuperDash | null = null;
+  /** What the HUD's GeoCounter is told: geo added since it last looked, and the death's TO ZERO. */
+  readonly geoEvents = { serial: 0, pending: 0, toZero: false };
+
+  AddGeo(amount: number) {
+    this.playerData.geo += amount;
+    this.geoEvents.pending += amount;
+    this.geoEvents.serial++;
+  }
+
+  /** HeroController.CancelHeroJump */
+  CancelHeroJump() {
+    if (!this.cState.jumping) return;
+    this.CancelJump();
+    this.CancelDoubleJump();
+    if (this.body.vy > 0) this.body.vy = 0;
+  }
+
+  dreamNail: DreamNail | null = null;
+  /** What RegainControl goes straight into. */
+  startWithWallslide = false;
+  startWithDash = false;
+  startWithAttack = false;
+  /** Nail Arts FSM port. */
+  readonly nailArts: NailArts;
 
   constructor(readonly env: HeroEnv, lib: SpriteLibrary) {
     this.world = env.world;
@@ -215,6 +265,7 @@ export class HeroController {
       UpSlash: new NailSlash(SLASHES.UpSlash, lib, this),
       WallSlash: new NailSlash(SLASHES.WallSlash, lib, this),
     };
+    this.nailArts = new NailArts(this, lib);
   }
 
   get levelTime() {
@@ -282,6 +333,7 @@ export class HeroController {
           } else {
             this.SetState(ActorStates.previous);
           }
+          this.charms?.onRecoilEnd(); // fsm_thornCounter "THORN COUNTER"
         }
       }
     } else {
@@ -308,18 +360,20 @@ export class HeroController {
       if (cState.shroomBouncing && this.current_velocity.y <= 0) cState.shroomBouncing = false;
       if (this.hero_state === ActorStates.idle) {
         if (!this.controlReqlinquished) {
-          if (actions.up.isPressed) {
+          // the right stick (rs_up / rs_down) looks at once
+          const rsUp = !!this.input.rsUp, rsDown = !!this.input.rsDown, still = !cState.jumping && !cState.dashing;
+          if (actions.up.isPressed || rsUp) {
             cState.lookingDown = false;
             cState.lookingDownAnim = false;
-            if (this.lookDelayTimer >= HC.LOOK_DELAY) cState.lookingUp = true;
+            if (this.lookDelayTimer >= HC.LOOK_DELAY || (rsUp && still)) cState.lookingUp = true;
             else this.lookDelayTimer = Math.fround(this.lookDelayTimer + dt);
-            cState.lookingUpAnim = this.lookDelayTimer >= HC.LOOK_ANIM_DELAY;
-          } else if (actions.down.isPressed) {
+            cState.lookingUpAnim = this.lookDelayTimer >= HC.LOOK_ANIM_DELAY || rsUp;
+          } else if (actions.down.isPressed || rsDown) {
             cState.lookingUp = false;
             cState.lookingUpAnim = false;
-            if (this.lookDelayTimer >= HC.LOOK_DELAY) cState.lookingDown = true;
+            if (this.lookDelayTimer >= HC.LOOK_DELAY || (rsDown && still)) cState.lookingDown = true;
             else this.lookDelayTimer = Math.fround(this.lookDelayTimer + dt);
-            cState.lookingDownAnim = this.lookDelayTimer >= HC.LOOK_ANIM_DELAY;
+            cState.lookingDownAnim = this.lookDelayTimer >= HC.LOOK_ANIM_DELAY || rsDown;
           } else {
             this.ResetLook();
           }
@@ -344,12 +398,17 @@ export class HeroController {
     if (this.wallSlashing && !cState.wallSliding) this.CancelAttack();
     if (this.attack_cooldown > 0) this.attack_cooldown = Math.fround(this.attack_cooldown - dt);
     if (this.dashCooldownTimer > 0) this.dashCooldownTimer = Math.fround(this.dashCooldownTimer - dt);
-    if (this.shadowDashTimer > 0) this.shadowDashTimer = Math.fround(this.shadowDashTimer - dt);
+    if (this.shadowDashTimer > 0) {
+      this.shadowDashTimer = Math.fround(this.shadowDashTimer - dt);
+      if (this.shadowDashTimer <= 0) this.flash.play("flashShadowRecharge");
+    }
+    this.updateNailCharge(dt);
     if (this.parryInvulnTimer > 0) this.parryInvulnTimer = Math.fround(this.parryInvulnTimer - dt);
     this.updatePulse(dt);
     this.flash.update(dt);
     // HeroAudioController loops
     const running = this.hero_state === ActorStates.running && !cState.dashing && !cState.backDashing && !this.controlReqlinquished;
+    this.footsteps = running;
     this.env.loop(HERO_SOUNDS.FOOTSTEPS_RUN, running);
     // the wall-slide loop starts once wallslideClipTimer passes WALLSLIDE_CLIP_DELAY (0.1 s)
     if (cState.wallSliding && !this.playingWallslideClip) {
@@ -372,6 +431,59 @@ export class HeroController {
   }
 
   private playedMantisClawClip = false;
+
+  // ------------------------------------------------------- nail art charging
+
+  get nailChargeTime() {
+    return this.playerData.equipped(CHARMS.nailmastersGlory) ? HC.NAIL_CHARGE_TIME_CHARM : HC.NAIL_CHARGE_TIME_DEFAULT;
+  }
+
+  /** Set when the game is unpaused: letting go of attack while paused drops the charge. */
+  unpaused = false;
+
+  private updateNailCharge(dt: number) {
+    const cState = this.cState, arts = this.nailArts, time = this.nailChargeTime;
+    const pressed = this.input.actions.attack.isPressed;
+    if (this.unpaused && !pressed) this.cancelNailCharge();
+    this.unpaused = false;
+    if (pressed && this.CanNailCharge()) {
+      cState.nailCharging = true;
+      this.nailChargeTimer = Math.fround(this.nailChargeTimer + dt);
+    } else if (cState.nailCharging || this.nailChargeTimer !== 0) {
+      arts.setChargeEffect(false);
+      cState.nailCharging = false;
+    }
+    if (cState.nailCharging && this.nailChargeTimer > 0.5 && !arts.chargeEffect && this.nailChargeTimer < time) arts.setChargeEffect(true);
+    if (arts.chargeEffect && (!cState.nailCharging || this.nailChargeTimer > time)) arts.setChargeEffect(false);
+    if (!arts.chargedEffect && this.nailChargeTimer >= time) {
+      arts.setChargedEffect(true);
+      this.env.emit("artCharged"); // artChargedFlash.SetActive(true)
+      this.env.emit("shake", "EnemyKillShake");
+      this.env.sfx("hero_nail_art_charge_complete");
+      cState.nailCharging = true;
+    }
+    if (arts.chargedEffect && (this.nailChargeTimer < time || !cState.nailCharging)) arts.setChargedEffect(false);
+    this.env.loop(HERO_SOUNDS.NAIL_ART_CHARGE, arts.chargeEffect);
+    this.env.loop(HERO_SOUNDS.NAIL_ART_READY, arts.chargedEffect);
+  }
+
+  private cancelNailCharge() {
+    this.cState.nailCharging = false;
+    this.nailChargeTimer = 0;
+  }
+
+  private CanNailCharge() {
+    const c = this.cState;
+    return !c.attacking && !this.controlReqlinquished && !c.recoiling && !c.recoilingLeft && !c.recoilingRight && this.playerData.hasNailArt;
+  }
+
+  /** Called by the Nail Arts FSM when attack is released; uses the charge up either way. */
+  CanNailArt() {
+    const c = this.cState;
+    const ok = this.hero_state !== ActorStates.no_input && !c.attacking && !c.hazardDeath && this.nailChargeTimer >= this.nailChargeTime;
+    this.nailChargeTimer = 0;
+    return ok;
+  }
 
   /** Effects attached to the hero (spells, focus), drawn with the Knight. */
   drawEffects(_view: View, _ox: number, _oy: number) {}
@@ -485,6 +597,10 @@ export class HeroController {
         b.vy += HC.WALLSLIDE_DECEL;
         if (b.vy < HC.WALLSLIDE_SPEED) b.vy = HC.WALLSLIDE_SPEED;
       }
+    }
+    if (this.nailArts.cyclone) {
+      const r = actions.right.isPressed, l = actions.left.isPressed;
+      b.vx = r && !l ? HC.CYCLONE_HORIZONTAL_SPEED : l && !r ? -HC.CYCLONE_HORIZONTAL_SPEED : 0;
     }
     if (this.landingBufferSteps > 0) this.landingBufferSteps--;
     if (this.ledgeBufferSteps > 0) this.ledgeBufferSteps--;
@@ -653,6 +769,7 @@ export class HeroController {
   }
 
   private HeroJump() {
+    this.env.emit("jump");
     this.env.sfx(HERO_SOUNDS.JUMP);
     this.ResetLook();
     this.cState.recoiling = false;
@@ -663,6 +780,7 @@ export class HeroController {
   }
 
   private DoWallJump() {
+    this.env.emit("wallJump");
     const cState = this.cState;
     if (this.touchingWallL) {
       this.FaceRight();
@@ -690,6 +808,7 @@ export class HeroController {
   }
 
   private DoDoubleJump() {
+    this.env.emit("doubleJump");
     this.env.sfx(HERO_SOUNDS.DOUBLE_JUMP);
     this.ResetLook();
     this.cState.jumping = false;
@@ -757,6 +876,7 @@ export class HeroController {
     slash.mantis = pd.equipped(CHARMS.markOfPride);
     this.slashComponent = slash;
     slash.startSlash(direction);
+    this.charms?.onAttack(attackDir === AttackDirection.upward ? "up" : attackDir === AttackDirection.downward ? "down" : "normal", cState.wallSliding);
   }
 
   private HeroDash() {
@@ -782,6 +902,7 @@ export class HeroController {
       this.sharpShadowActive = pd.equipped(CHARMS.sharpShadow); // sharpShadowPrefab.SetActive
       this.env.sfx(pd.equipped(CHARMS.sharpShadow) ? HERO_SOUNDS.SHARP_SHADOW : HERO_SOUNDS.SHADOW_DASH);
     }
+    this.env.emit("dash");
   }
 
   get shadowDashReady() {
@@ -804,6 +925,22 @@ export class HeroController {
     }
   }
 
+  /** As RelinquishControl, but the Knight keeps his velocity. */
+  RelinquishControlNotVelocity() {
+    if (this.controlReqlinquished) return;
+    this.prev_hero_state = ActorStates.idle;
+    this.move_input = 0;
+    this.vertical_input = 0;
+    this.resetMotionNotVelocity();
+    this.SetState(ActorStates.no_input);
+    this.acceptingInput = false;
+    this.controlReqlinquished = true;
+    this.ResetLook();
+    this.ResetAttacks();
+    this.touchingWallL = false;
+    this.touchingWallR = false;
+  }
+
   RegainControl() {
     this.doubleJumpQueuing = false;
     this.acceptingInput = true;
@@ -823,9 +960,41 @@ export class HeroController {
     }
     this.animCtrl.UpdateState(this.hero_state);
     this.controlReqlinquished = false;
-    this.cState.touchingWall = false;
-    this.touchingWallL = false;
-    this.touchingWallR = false;
+    if (this.startWithWallslide) {
+      this.startWithWallslide = false;
+      this.cState.wallSliding = true;
+      this.cState.willHardLand = false;
+      this.cState.touchingWall = true;
+      this.airDashed = false;
+      if (this.body.scaleX < 0) this.wallSlidingR = this.touchingWallR = true;
+      else this.wallSlidingL = this.touchingWallL = true;
+    } else if (this.startWithDash) {
+      this.HeroDash();
+      this.doubleJumpQueuing = false;
+      this.startWithDash = false;
+    } else if (this.startWithAttack) {
+      this.DoAttack();
+      this.doubleJumpQueuing = false;
+      this.startWithAttack = false;
+    } else {
+      this.cState.touchingWall = false;
+      this.touchingWallL = false;
+      this.touchingWallR = false;
+    }
+  }
+
+  CanSuperDash() {
+    const c = this.cState;
+    return this.hero_state !== ActorStates.no_input && !c.dashing && !c.hazardDeath && !c.backDashing &&
+      (!c.attacking || !(this.attack_time < HC.ATTACK_RECOVERY_TIME)) && !this.controlReqlinquished && !c.recoilFrozen && !c.recoiling &&
+      this.playerData.hasSuperDash && (c.onGround || c.wallSliding);
+  }
+
+  CanDreamNail() {
+    const c = this.cState;
+    return this.hero_state !== ActorStates.no_input && !c.dashing && !c.backDashing &&
+      (!c.attacking || !(this.attack_time < HC.ATTACK_RECOVERY_TIME)) && !this.controlReqlinquished && !c.hazardDeath &&
+      this.body.vy > -0.1 && !c.recoilFrozen && !c.recoiling && this.playerData.hasDreamNail && c.onGround;
   }
 
   CanCast() {
@@ -840,9 +1009,23 @@ export class HeroController {
       (!c.attacking || !(this.attack_time < HC.ATTACK_RECOVERY_TIME)) && !c.recoiling && c.onGround && !c.recoilFrozen && !c.hazardDeath && this.acceptingInput;
   }
 
+  /** What HeroController tells the HUD's Soul Orb and Vessels (read by ui/hudSoul.ts). */
+  readonly soulEvents: string[] = [];
+  soulEvent(e: string) {
+    if (this.soulEvents.length > 256) this.soulEvents.splice(0, 128); // no HUD (tests)
+    this.soulEvents.push(e);
+  }
+
+  /** SetMPCharge: the focus gives back what it drained. */
+  SetMPCharge(amount: number) {
+    this.playerData.MPCharge = amount;
+    this.soulEvent("MP SET");
+  }
+
   TakeMP(amount: number) {
     if (this.playerData.MPCharge > 0) {
       this.playerData.TakeMP(amount);
+      this.soulEvent(amount > 1 ? "MP LOSE" : "MP DRAIN");
       // Soul Orb Control: MP DRAIN (focus drain) / MP LOSE -> Check Eyes 2 both send MP DRAIN to the Vessels
       this.vesselDrain = { state: "Drain Pause", t: 0 };
     }
@@ -851,6 +1034,10 @@ export class HeroController {
 
   /** HUD "Vessels/Vessel Drain" FSM: 1 s after soul is spent, reserve soul flows into the orb 1 MP per frame. */
   private vesselDrain: { state: "Idle" | "Drain Pause" | "Drain"; t: number } = { state: "Idle", t: 0 };
+
+  get vesselDraining() {
+    return this.vesselDrain.state === "Drain";
+  }
 
   private vesselDrainUpdate(dt: number) {
     const v = this.vesselDrain;
@@ -866,7 +1053,9 @@ export class HeroController {
       return;
     }
     pd.AddMPCharge(1); // AddMPChargeSpa(1)
+    this.soulEvent("MP GAIN SPA");
     pd.TakeReserveMP(1);
+    this.soulEvent("MP RESERVE DOWN");
     this.env.emit("soul");
   }
 
@@ -896,11 +1085,20 @@ export class HeroController {
 
   /** HeroBox trigger (child of the Knight, layer 20). */
   /** Hero Box size; Spell Control's SetBoxCollider2DSize(height 1.1875, offsetY -0.703125) changes it after a hit or focus. */
+  /** Counts Baldur Shell blocks; FsmWorld runs the shield's Pusher for each one. */
+  blockerPushSerial = 0;
+
   private heroBox = { offset: { ...HERO_BOX.offset }, size: { ...HERO_BOX.size } };
 
   ResetHeroBoxSize() {
     this.heroBox.size.y = 1.1875;
     this.heroBox.offset.y = -0.703125;
+  }
+
+  /** Shape of Unn: the slug's Hero Box. */
+  SetSlugHeroBox() {
+    this.heroBox.size.y = 0.6125;
+    this.heroBox.offset.y = -0.9906;
   }
 
   heroBoxBounds() {
@@ -939,16 +1137,27 @@ export class HeroController {
       (this.parryInvulnTimer > 0 && hazardType === 1)) {
       return;
     }
-    if (pd.equipped(5) && pd.blockerHits > 0 && hazardType === 1 && cState.focusing) {
+    const carefree = hazardType === 1 && !!this.charms?.tryCarefree();
+    if (carefree) {
+      damageAmount = 0;
+      spawnDamageEffect = false;
+    }
+    if (pd.equipped(5) && pd.blockerHits > 0 && hazardType === 1 && cState.focusing && !carefree) {
       // Baldur Shell blocks the hit while focusing ("HeroCtrl-TookBlockerHit" → ProxyFSM Blocker Hit → Damaged)
       pd.blockerHits--;
       this.env.emit("damaged", { blocked: true });
-      this.env.sfx("blocker_impact");
+      this.env.sfx("hero_blocker_charm_block");
+      this.blockerPushSerial++; // Blocker Shield "Control" activates its Pusher
       spawnDamageEffect = false;
       damageAmount = 0;
+      this.charms?.onBlockerHit();
     }
     // ProxyFSM "Damaged": HERO DAMAGED → Spell Control (Reset Cam Zoom → Cancel All) and Charm Effects (Fury)
     this.spells?.onHeroDamaged();
+    this.nailArts.cancelAll();
+    this.startWithWallslide = this.startWithDash = this.startWithAttack = false;
+    this.superDash?.cancel();
+    this.dreamNail?.cancel();
     this.furyCheckFrames = 1; // Fury: HERO DAMAGED → (HP) Pause: NextFrameEvent → Check HP / Recheck
     this.CancelAttack();
     if (cState.wallSliding) cState.wallSliding = false;
@@ -958,18 +1167,24 @@ export class HeroController {
       this.CancelBounce();
       this.body.vy = 0;
     }
-    this.env.sfx(HERO_SOUNDS.TAKE_HIT);
+    if (!carefree) this.env.sfx(HERO_SOUNDS.TAKE_HIT);
+    const health = pd.health, blue = pd.healthBlue;
     if (!this.takeNoDamage) pd.TakeHealth(pd.overcharmed ? damageAmount * 2 : damageAmount);
+    this.charms?.onDamaged(damageAmount, pd.health < health, pd.healthBlue < blue);
     if (pd.equipped(3) && damageAmount > 0) this.AddMPCharge(pd.equipped(35) ? HC.GRUB_SOUL_MP_COMBO : HC.GRUB_SOUL_MP);
+    this.cancelNailCharge();
     if (damageAmount > 0) this.env.emit("damaged", { amount: damageAmount, double: damageAmount > 1 });
     if (pd.health === 0) {
       this.env.co.start(this.Die(), this);
       return;
     }
-    this.env.co.start(this.StartRecoil(damageSide, spawnDamageEffect, damageAmount), this);
+    this.env.co.start(this.StartRecoil(damageSide, spawnDamageEffect, damageAmount > 1), this);
   }
 
-  private *StartRecoil(impactSide: CollisionSide, spawnDamageEffect: boolean, damageAmount: number): Coroutine {
+  /** PlayerData.disablePause: no pause menu while he is being hit or dead. */
+  disablePause = false;
+
+  private *StartRecoil(impactSide: CollisionSide, spawnDamageEffect: boolean, double: boolean): Coroutine {
     const cState = this.cState;
     if (cState.recoiling) return;
     this.resetMotion();
@@ -983,13 +1198,15 @@ export class HeroController {
     } else {
       this.recoilVector = { x: 0, y: 0 };
     }
+    this.disablePause = true;
     this.SetState(ActorStates.no_input);
     cState.recoilFrozen = true;
-    if (spawnDamageEffect) this.env.emit("shake", { big: damageAmount > 1 });
+    if (spawnDamageEffect) this.env.emit("damageEffect", { double }); // damageEffectFSM "DAMAGE", takeHitDoublePrefab
     this.StartInvulnerable(this.playerData.equipped(CHARMS.stalwartShell) ? HC.INVUL_TIME_STAL : HC.INVUL_TIME);
     yield* this.env.freezeMoment(HC.DAMAGE_FREEZE_DOWN, HC.DAMAGE_FREEZE_WAIT, HC.DAMAGE_FREEZE_UP, 0.0001);
     cState.recoilFrozen = false;
     cState.recoiling = true;
+    this.disablePause = false;
   }
 
   StartInvulnerable(duration: number) {
@@ -1032,6 +1249,7 @@ export class HeroController {
     this.heroBoxInactive = true; // HeroBox.inactive; rb2d.isKinematic (velocity stays 0, gravity off)
     this.SetState(ActorStates.no_input);
     cState.dead = true;
+    this.disablePause = true;
     this.resetMotion();
     // resetMotion → CancelDash re-enables gravity; the game's body is kinematic from here on
     this.AffectedByGravity(false);
@@ -1102,17 +1320,26 @@ export class HeroController {
       if (pd.equipped(20)) num += 2;
       if (pd.equipped(21)) num += 6;
     }
-    pd.AddMPCharge(num);
+    this.addMP(num);
     this.env.emit("soul");
   }
 
-  AddMPCharge(amount: number) {
+  private addMP(amount: number) {
+    const reserve = this.playerData.MPReserve;
     this.playerData.AddMPCharge(amount);
+    this.soulEvent("MP GAIN");
+    if (this.playerData.MPReserve !== reserve) this.soulEvent("MP RESERVE UP");
+  }
+
+  AddMPCharge(amount: number) {
+    this.addMP(amount);
     this.env.emit("soul");
   }
 
   AddHealth(amount: number) {
     this.playerData.AddHealth(amount);
+    this.healSerial++;
+    this.charms?.onHealed();
     this.env.emit("healed");
     // Charm Effects/Fury: HERO HEALED FULL → Deactivate; HERO HEALED → Recheck (health == 1 keeps it)
     const pd = this.playerData;
@@ -1122,6 +1349,8 @@ export class HeroController {
 
   // ------------------------------------------------------- Fury of the Fallen (Charm Effects "Fury" FSM)
 
+  /** Counts HERO HEALED, for the HUD. */
+  healSerial = 0;
   furyActive = false;
   private furyCheckFrames = 0;
 
@@ -1312,7 +1541,10 @@ export class HeroController {
     const cState = this.cState;
     if (this.landingBufferSteps <= 0) {
       this.landingBufferSteps = HC.LANDING_BUFFER_STEPS;
-      if (!cState.onGround && !this.hardLanded) this.env.sfx(HERO_SOUNDS.SOFT_LANDING);
+      if (!cState.onGround && !this.hardLanded && !cState.superDashing) {
+        this.env.sfx(HERO_SOUNDS.SOFT_LANDING);
+        this.env.emit("softLand");
+      }
     }
     cState.falling = false;
     this.fallTimer = 0;
@@ -1350,6 +1582,7 @@ export class HeroController {
     this.CancelDash();
     this.AffectedByGravity(true);
     this.animCtrl.FinishedDash();
+    this.nailArts.onDashEnd();
     if (cState.touchingWall && !cState.onGround && this.playerData.hasWalljump && (this.touchingWallL || this.touchingWallR)) {
       cState.wallSliding = true;
       cState.willHardLand = false;
@@ -1421,6 +1654,12 @@ export class HeroController {
   }
 
   private ResetAttacks() {
+    this.cancelNailCharge();
+    this.ResetAttacksDash();
+  }
+
+  /** A dash keeps the nail charge. */
+  private ResetAttacksDash() {
     const cState = this.cState;
     cState.attacking = false;
     cState.upAttacking = false;
@@ -1428,19 +1667,20 @@ export class HeroController {
     this.attack_time = 0;
   }
 
-  private ResetAttacksDash() {
-    this.ResetAttacks();
+  private resetMotion() {
+    this.resetMotionNotVelocity();
+    this.body.vx = 0;
+    this.body.vy = 0;
+    this.nailChargeTimer = 0;
   }
 
-  private resetMotion() {
+  private resetMotionNotVelocity() {
     this.CancelJump();
     this.CancelDoubleJump();
     this.CancelDash();
     this.CancelBounce();
     this.CancelRecoilHorizontal();
     this.CancelWallsliding();
-    this.body.vx = 0;
-    this.body.vy = 0;
     this.wallLocked = false;
   }
 
@@ -1586,7 +1826,7 @@ export class HeroController {
     if (this.playerData.equipped(CHARMS.markOfPride)) mult += 0.3;
     dist *= mult;
     const size = { x: 0.45, y: 0.45 };
-    const mask = layerMask(Layer.TERRAIN);
+    const mask = layerMask(Layer.TERRAIN, 25); // 33554688
     let hit = null;
     const cState = this.cState;
     if (t.dir === AttackDirection.normal) {
@@ -1624,9 +1864,21 @@ export class HeroController {
     return CollisionSide.left;
   }
 
+  /** superDash.SendEvent("HIT WALL") */
+  private checkSuperDashWall() {
+    if (this.cState.superDashing && (this.CheckStillTouchingWall(CollisionSide.left) || this.CheckStillTouchingWall(CollisionSide.right))) this.superDash?.hitWall();
+  }
+
   private OnCollisionEnter2D(c: ContactEvent) {
     const cState = this.cState;
+    this.checkSuperDashWall();
+    // False Knight's broken wall: Roof Collider "Roof Control" FSM (CancelSuperDash, CancelHeroJump)
+    if (c.collider.tags?.has("CancelsJump")) {
+      if (cState.superDashing) this.superDash?.cancel();
+      this.CancelHeroJump();
+    }
     if (this.hero_state === ActorStates.no_input || c.collider.layer !== Layer.TERRAIN) return;
+    this.fallTrailGenerated = false;
     const side = this.FindCollisionDirection(c.normal);
     if (side === CollisionSide.top) {
       this.headBumpSteps = HC.HEAD_BUMP_STEPS;
@@ -1653,6 +1905,7 @@ export class HeroController {
 
   private OnCollisionStay2D(c: ContactEvent) {
     const cState = this.cState;
+    this.checkSuperDashWall();
     if (this.hero_state === ActorStates.no_input || c.collider.layer !== Layer.TERRAIN) return;
     if (!c.collider.tags?.has("NonSlider")) {
       cState.touchingNonSlider = false;
@@ -1698,6 +1951,10 @@ export class HeroController {
       this.touchingWallR = false;
     }
     if (this.hero_state === ActorStates.no_input || cState.recoiling || c.collider.layer !== Layer.TERRAIN || this.CheckTouchingGround()) return;
+    if (!cState.jumping && !this.fallTrailGenerated && cState.onGround) {
+      this.env.emit("leaveGround"); // fsm_fallTrail "PLAY"
+      this.fallTrailGenerated = true;
+    }
     cState.onGround = false;
     this.SetState(ActorStates.airborne);
     if (cState.wasOnGround) this.ledgeBufferSteps = HC.LEDGE_BUFFER_STEPS;

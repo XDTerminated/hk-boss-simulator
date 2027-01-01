@@ -7,16 +7,17 @@ import { SpriteLibrary } from "../engine/tk2d";
 import type { Fight } from "../game/fight";
 import type { GO, SceneGraph, StaticSprite } from "../fsm/gameObject";
 import { type DebrisInfo, fixedFrame, MMC, PARTICLE_BASE, ParticleLib, ParticleWorld, PSInstance, type PNode } from "./particles";
-import type { Drawable, View } from "./view";
+import type { Drawable } from "./view";
+import { AttackTypes } from "../enemy/healthManager";
 import { AreaTitleCard, currentAreaTitle, loadAreaTitle, setAreaTitle } from "../ui/areaTitle";
 
-/** Sprite-animation effects that are not ParticleSystems (hit flash, Death Explode Boss's flash/splat sprites). */
-interface Flash { x: number; y: number; t: number; max: number; kind: string; rot: number; scale: number }
+/** SceneParticlesController's "default_particles". */
+const MOTES = "resources.assets:4381";
 
 /** Rigidbody2D debris prefabs the FSMs spawn (SpawnRandomObjects, FlingObjects*, CreateObject). */
 export const DEBRIS_PREFABS = [
   "Particle Rock Small", "Particle Rock Large", "Particle Rock Small Transient", "Particle Rock Tiny Transient",
-  "Particle Rock Tiny Transient Plain", "Spatter Orange", "Geo Small", "Geo Med", "Geo Large",
+  "Particle Rock Tiny Transient Plain", "Spatter Orange", "Geo Small", "Geo Med", "Geo Large", "Particle Rock Small Shrinker",
 ];
 
 /** InfectedEnemyEffects.RecieveHitEffect by cardinal direction: SpawnBlood sets and the Hit Puff rotation. */
@@ -55,8 +56,6 @@ async function loadTitles() {
 }
 
 export class Effects {
-  private flashes: Flash[] = [];
-  private rumble = { small: false, med: false };
   titleShown = "";
   /** The fight's ParticleSystems (null when the particles were never exported). */
   readonly pw: ParticleWorld | null;
@@ -67,6 +66,7 @@ export class Effects {
   constructor(private fight: Fight, readonly lib: ParticleLib | null = null) {
     void loadTitles();
     this.pw = lib ? new ParticleWorld(lib, fight.world) : null;
+    fight.effects = this;
     const geo = lib?.index.debris["Geo Small"]?.library?.dir;
     if (lib && geo && !HEADLESS) void SpriteLibrary.load(`${PARTICLE_BASE}/sprites/${geo}`).then((l) => (this.geoLib = l)).catch(() => {});
   }
@@ -75,7 +75,7 @@ export class Effects {
   static async loadParticles(keys: string[]): Promise<ParticleLib | null> {
     const lib = await ParticleLib.load();
     const blood = lib?.index.bloodPrefab;
-    return ParticleLib.require([...keys, ...(blood ? [blood] : [])], DEBRIS_PREFABS);
+    return ParticleLib.require([...keys, MOTES, ...(blood ? [blood] : [])], DEBRIS_PREFABS);
   }
 
   /** The FSM world's object graph: prefab instances and debris are GameObjects in it. */
@@ -86,18 +86,11 @@ export class Effects {
   // ---- camera (GameCameras/CameraShake FSM events)
 
   cameraEvent(name: string) {
-    const presets: Record<string, [number, number]> = {
-      SmallShake: [0.1, 0.2], AverageShake: [0.25, 0.35], BigShake: [0.5, 0.6], EnemyKillShake: [0.15, 0.15],
-      SmallRumble: [0.06, 0.6],
-    };
-    const p = presets[name];
-    if (p) this.fight.cameraShake(p[0], p[1]);
-    if (name === "StopRumble") this.rumble = { small: false, med: false };
+    this.fight.shake.event(name);
   }
 
   cameraVar(name: string, value: unknown) {
-    if (name === "RumblingMed") this.rumble.med = !!value;
-    if (name === "RumblingSmall") this.rumble.small = !!value;
+    this.fight.shake.setVar(name, !!value);
   }
 
   // ---- ParticleSystems
@@ -123,6 +116,18 @@ export class Effects {
   sceneSystems(key: string, skip: (path: string) => boolean) {
     const root = this.lib?.tree(key);
     if (!root || !this.pw) return;
+    // SceneParticlesController (a child of the camera, at z 0): both rooms' map zone falls back to "default_particles",
+    // four systems of dust motes
+    const cam = this.fight.camera, m = this.lib!.tree(MOTES);
+    for (const c of m?.c ?? []) {
+      const p = c.p ?? [0, 0, 0], s = c.s ?? [1, 1, 1], fr = fixedFrame(0, 0, p[2], { lsx: s[0], lsy: s[1], lsz: s[2] });
+      const ox = (m!.p?.[0] ?? 0) + p[0], oy = (m!.p?.[1] ?? 0) + p[1];
+      this.pw.create(c.id, () => {
+        fr.x = cam.x + ox;
+        fr.y = cam.y + oy;
+        return fr;
+      }, c.q ?? null);
+    }
     const walk = (n: PNode, path: string, x: number, y: number, z: number, rot: number, sx: number, sy: number) => {
       if (n.a === false || skip(path)) return;
       const p = n.p ?? [0, 0, 0], q = n.q ?? [0, 0, 0, 1], s = n.s ?? [1, 1, 1];
@@ -234,11 +239,11 @@ export class Effects {
    * InfectedEnemyEffects.RecieveHitEffect (orange blood by cardinal direction, the hit puff and the orange hit flash):
    * `pos` is transform.position + effectOrigin, `center` the transform position (the puff's spawn point).
    */
-  infectedHit(pos: Vec2, dir: number, center: Vec2 = pos, z = 0) {
+  infectedHit(pos: Vec2, dir: number, center: Vec2 = pos, z = 0, puff = "Hit Puff Med") {
     const set = INFECTED_HIT[dir] ?? INFECTED_HIT[0];
     for (const [n0, n1, s0, s1, a0, a1] of set.blood) this.spawnBlood(pos, n0, n1, s0, s1, a0, a1, z);
-    this.instantiate("Hit Puff Med", center, z, { euler: set.puff });
-    this.flashes.push({ x: pos.x, y: pos.y, t: 0, max: 0.12, kind: "splat", rot: 0, scale: 0.6 });
+    this.instantiate(puff, center, z, { euler: set.puff });
+    this.fight.prefabFx.spawn("Hit Flash Orange", { ...pos, z: 0.009 + Math.random() * 0.0005 });
   }
 
   /**
@@ -258,6 +263,44 @@ export class Effects {
       const sp = randRange(s0, s1), a = (randRange(a0, a1) * Math.PI) / 180;
       go.setVelocity(sp * Math.cos(a), sp * Math.sin(a));
     }
+  }
+
+  /**
+   * HealthManager.Die: smallGeoDrops flung at 15–30, 80–100° from the enemy's effectOrigin. Unbreakable Greed adds
+   * ceil(20 %), and those extra pieces flash (GeoFlash: FlashingSuperDash after 0.25 s).
+   */
+  enemyGeo(pos: Vec2, small: number) {
+    const extra = this.fight.hero.playerData.equipped(24) ? Math.ceil(small * 0.2) : 0;
+    for (let i = 0; i < small + extra; i++) {
+      const go = this.debris("Geo Small", pos);
+      if (!go) return;
+      const sp = randRange(15, 30), a = (randRange(80, 100) * Math.PI) / 180;
+      go.setVelocity(sp * Math.cos(a), sp * Math.sin(a));
+      if (i < small) continue;
+      let t = 0;
+      const upd = go.onUpdate;
+      go.onUpdate = (dt) => {
+        upd?.(dt);
+        if (t < 0.25 && (t += dt) >= 0.25) go.flash.play("FlashingSuperDash");
+      };
+    }
+  }
+
+  /**
+   * Corpse.Setup with spellBurn (killed by a spell): the corpse turns (50, 50, 50) and its Corpse Flame burns for 5 s
+   * or until the returned function is called.
+   */
+  burnCorpse(corpse: GO, prefab: string, type: AttackTypes): (dt: number, done?: boolean) => void {
+    if (type !== AttackTypes.Spell) return () => {};
+    corpse.color = [50 / 255, 50 / 255, 50 / 255, 1];
+    const flame = this.attach(this.graph!.create("Corpse Flame", corpse), prefab, "Corpse Flame", true);
+    (flame.particles as PSInstance | null)?.play();
+    let t = 5;
+    return (dt, done = false) => {
+      if (t <= 0) return;
+      t = done ? 0 : t - dt;
+      if (t <= 0) flame.particles?.stop?.();
+    };
   }
 
   // ---- Rigidbody2D debris prefabs (rocks, spatter, geo)
@@ -443,25 +486,70 @@ export class Effects {
     return go;
   }
 
-  /** Geo (GeoControl): air clip until it lands, then idle; collected when the Knight touches it (after 0.25 s). */
+  /**
+   * Geo (GeoControl + ObjectBounce): air clip until it lands, then idle; collected when the Knight's HeroBox touches it
+   * (after 0.25 s). With Gathering Swarm a bug takes hold of it after 1–1.7 s and carries it to the Knight.
+   */
   private geo(d: DebrisInfo, pos: Vec2): GO {
     const gc = d.geoControl!;
-    const size = gc.sizes[gc.type] ?? { idleAnim: "Small Idle", airAnim: "Small Air" };
+    const size = gc.sizes[gc.type] ?? { idleAnim: "Small Idle", airAnim: "Small Air", value: 1 };
     const go = this.graph!.create(`Geo ${["Small", "Med", "Large"][gc.type] ?? ""}`.trim());
+    const fight = this.fight, hero = fight.hero;
     go.layer = d.layer;
     go.lz = randRange(0.001, 0.002);
     if (this.geoLib) go.setAnimation(this.geoLib, size.airAnim);
     this.addBody(go, d, pos);
+    const at = () => ({ x: go.x, y: go.y, z: go.z });
+    const pick = () => 1 + Math.floor(Math.random() * 2);
+    go.onBounce = () => {
+      if (Math.random() < 0.5) fight.sfx(`geo_hit_ground_${pick()}`, 1, randRange(0.7, 1.3), at());
+    };
+    // Getter(): the bug eases in from above over 0.3–0.5 s, then the geo flies to the Knight
+    const getterLib = hero.playerData.equipped(1) ? fight.charmArt.libs.getter : undefined;
+    const getter = hero.playerData.equipped(1)
+      ? { start: randRange(1, 1.7), ease: randRange(0.3, 0.5), x: randRange(-1, 1), y: randRange(0.5, 1.5), bug: null as GO | null, on: false }
+      : null;
     let t = 0, landed = false;
     go.onUpdate = (dt) => {
       t += dt;
+      const b = go.body;
       if (!landed && go.grounded) {
         landed = true;
         if (go.anim && this.geoLib?.clips.has(size.idleAnim)) go.anim.play(size.idleAnim);
       }
+      if (getter && b && t >= getter.start) {
+        if (!getter.bug) {
+          getter.bug = this.graph!.create("Bug", go);
+          getter.bug.lz = -0.001;
+          if (getterLib) getter.bug.setAnimation(getterLib, "Lamp_Bug_idle");
+        }
+        const k = Math.min(1, (t - getter.start) / getter.ease), s = 1 - Math.sin((k * Math.PI) / 2);
+        getter.bug.lx = -0.06624349 + getter.x * s;
+        getter.bug.ly = 0.1932119 + getter.y * s;
+        if (k >= 1 && !getter.on) {
+          getter.on = true;
+          b.gravityScale = 0;
+          b.collideMask = 0; // boxCollider.isTrigger
+        }
+        if (getter.on) {
+          // AddForce(150 × the offset, clamped to 1), speed clamped to 20
+          const dx = hero.body.x - go.x, dy = hero.body.y - 0.5 - go.y, l = Math.max(1, Math.hypot(dx, dy));
+          b.vx += (dx / l) * 150 * dt;
+          b.vy += (dy / l) * 150 * dt;
+          const v = Math.hypot(b.vx, b.vy);
+          if (v > 20) {
+            b.vx *= 20 / v;
+            b.vy *= 20 / v;
+          }
+        }
+      }
       if (t > 0.25) {
-        const hb = this.fight.hero.body.bounds, b = go.worldBox();
-        if (b && hb.x0 < b.x1 && hb.x1 > b.x0 && hb.y0 < b.y1 && hb.y1 > b.y0) go.destroy();
+        const hb = hero.heroBoxBounds(), w = go.worldBox();
+        if (w && hb.x0 < w.x1 && hb.x1 > w.x0 && hb.y0 < w.y1 && hb.y1 > w.y0) {
+          hero.AddGeo(size.value);
+          fight.sfx(`geo_small_collect_${pick()}`, 1, 1, at());
+          go.destroy();
+        }
       }
     };
     return go;
@@ -481,7 +569,7 @@ export class Effects {
     const debris = this.debris(prefab, pos);
     if (debris) return debris;
     // Death Explode Boss: its sprite children (orange flash, splat, impact lines) besides the particle system
-    if (prefab === "Death Explode Boss") this.flashes.push({ x: pos.x, y: pos.y, t: 0, max: 0.7, kind: "explode", rot, scale: 2 });
+    if (prefab === "Death Explode Boss") this.fight.prefabFx.spawn(prefab, { ...pos, z }, { rot, noParticles: true });
     return this.instantiate(prefab, pos, z, { euler: euler ?? [0, 0, rot] });
   }
 
@@ -504,60 +592,18 @@ export class Effects {
 
   /** Update (scaled delta time; after the FSMs, like Unity's particle update before LateUpdate). */
   update(dt: number) {
-    if (this.rumble.med) this.fight.cameraShake(0.12, 0.1);
-    else if (this.rumble.small) this.fight.cameraShake(0.05, 0.1);
     this.pw?.update(dt);
-    for (const f of this.flashes) f.t += dt;
-    keepIf(this.flashes, (f) => f.t < f.max);
   }
 
-  private readonly flashDrawable: Drawable = { sortLayer: 0, order: 1, z: -0.01, draw: (v: View) => this.draw(v) };
-  private readonly drawList: Drawable[] = [];
-
-  /** The same array every frame (callers only iterate it): flashes + every ParticleSystem with live particles. */
+  /** Every ParticleSystem with live particles. */
   drawables(): Drawable[] {
-    const out = this.drawList;
-    out.length = 0;
-    if (this.flashes.length) out.push(this.flashDrawable);
-    if (this.pw) for (const d of this.pw.drawables()) out.push(d);
-    return out;
+    return this.pw?.drawables() ?? [];
   }
 
   /** Live particles (tools/tests). */
   get particleCount() {
     return this.pw?.particleCount ?? 0;
   }
-
-  private draw(v: View) {
-    const ctx = v.ctx;
-    v.setDepth(0);
-    for (const f of this.flashes) {
-      const k = f.t / f.max;
-      ctx.save();
-      ctx.translate(f.x, f.y);
-      ctx.rotate((f.rot * Math.PI) / 180);
-      if (f.kind === "explode" || f.kind === "splat") {
-        ctx.globalAlpha = 1 - k;
-        ctx.fillStyle = "#ff9a2e";
-        ctx.beginPath();
-        ctx.arc(0, 0, (0.4 + k * 2) * f.scale, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "#fff4e0";
-        ctx.beginPath();
-        ctx.arc(0, 0, (0.2 + k) * f.scale * (1 - k), 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-    ctx.globalAlpha = 1;
-  }
-}
-
-/** In-place Array.filter (same order, no new array each frame). */
-function keepIf<T>(a: T[], keep: (x: T) => boolean) {
-  let n = 0;
-  for (let i = 0; i < a.length; i++) if (keep(a[i])) a[n++] = a[i];
-  a.length = n;
 }
 
 /** Remove any boss title still on screen (leaving a fight). */

@@ -1,5 +1,5 @@
 // Values serialized on the Knight prefab (resources.assets, HeroController #20602), game build 1.5.12620.
-// Extracted with tools/find_behaviour.py + tools/dump_hierarchy.py; see reference/extracted/.
+// Extracted with tools/find_behaviour.py + tools/dump_hierarchy.py.
 // Floats are float32 in Unity; Math.fround keeps comparisons identical.
 const f = Math.fround;
 
@@ -30,6 +30,7 @@ export const HC = {
   WALLSLIDE_DECEL: f(0),
   NAIL_CHARGE_TIME_DEFAULT: f(1.35),
   NAIL_CHARGE_TIME_CHARM: f(0.75),
+  CYCLONE_HORIZONTAL_SPEED: f(6),
   DEFAULT_GRAVITY: f(0.79),
   ATTACK_DURATION: f(0.35),
   ATTACK_DURATION_CH: f(0.28),

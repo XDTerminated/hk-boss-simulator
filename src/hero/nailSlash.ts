@@ -105,7 +105,7 @@ export class NailSlash {
     } else if (this.slashAngle === 90) {
       if (layer === Layer.ENEMIES && !nonBouncer) h.recoilDown();
     } else if (this.slashAngle === 270) {
-      if ((layer === Layer.ENEMIES || layer === Layer.HERO_ATTACK) && !nonBouncer) {
+      if ((layer === Layer.ENEMIES || layer === Layer.INTERACTIVE_OBJECT || layer === Layer.HERO_ATTACK) && !nonBouncer) {
         if (other.tags?.has("BigBouncer")) h.bounceHigh();
         else if (shroom) h.shroomBounce();
         else h.bounce();

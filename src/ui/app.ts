@@ -1,6 +1,7 @@
 // Application shell: title → equipment → boss select → fight → results, plus pause, controls and audio.
 import { BOSSES, type BossEntry } from "../bosses/registry";
-import { AudioSystem } from "../engine/audio";
+import { Time } from "../engine/time";
+import { AudioSystem, loadVolumes, saveVolumes } from "../engine/audio";
 import { ACTIONS, type ActionName, type Bindings, defaultBindings, Input, keyLabel, padLabel } from "../engine/input";
 import type { SpriteLibrary } from "../engine/tk2d";
 import { Fight, type FightOutcome } from "../game/fight";
@@ -10,6 +11,7 @@ import {
 import { clear, h } from "./dom";
 import { clearBossTitles } from "../render/effects";
 import { FxLayer } from "../render/fx";
+import { loadCharmArt } from "../hero/charmAssets";
 import { Hud } from "./hud";
 import { icon } from "./icons";
 import { MenuNav, NavHub } from "./nav";
@@ -45,6 +47,12 @@ export class App {
     this.hud = new Hud();
     NavHub.install(() => this.input.bindings);
     window.addEventListener("pointerdown", () => this.audio.resume());
+    // the browser takes the keyboard away (another window or tab): pause instead of leaving the Knight standing there
+    const lostFocus = () => {
+      if (this.screen === "fight" && this.fight && !this.nav && !this.fight.debug.paused) this.showPause();
+    };
+    window.addEventListener("blur", lostFocus);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) lostFocus(); });
     window.addEventListener("keydown", (e) => {
       this.audio.resume();
       if (this.screen === "fight" && this.fight && !this.nav) this.fightKey(e);
@@ -74,11 +82,13 @@ export class App {
       this.updateInfo();
       const pause = this.input.actions.pause;
       if (this.pauseLatch && !pause.isPressed) this.pauseLatch = false;
-      if (!this.nav && !this.pauseLatch && pause.wasPressed && !this.fight.debug.paused) this.showPause();
+      if (!this.nav && !this.pauseLatch && pause.wasPressed && !this.fight.debug.paused && !this.fight.timeSlowed) this.showPause(); // PauseGameToggle: ignored while TimeSlowed
     } else {
       this.drawMenuBackdrop();
       if (this.infoEl.textContent) this.infoEl.textContent = "";
     }
+    const real = Math.min(dt, 0.1);
+    this.audio.update(this.fight ? (this.fight.debug.paused ? 0 : Time.deltaTime) : real, real);
   }
 
   private resize() {
@@ -208,6 +218,12 @@ export class App {
           toggle("shade", "Shade Cloak", () => l.abilities.shadeCloak, (v) => (l.abilities.shadeCloak = v), "ability_shade_cloak"),
           toggle("claw", "Mantis Claw", () => l.abilities.mantisClaw, (v) => (l.abilities.mantisClaw = v), "ability_mantis_claw"),
           toggle("wings", "Monarch Wings", () => l.abilities.monarchWings, (v) => (l.abilities.monarchWings = v), "ability_monarch_wings"),
+          toggle("crystal", "Crystal Heart", () => l.abilities.crystalHeart, (v) => (l.abilities.crystalHeart = v), "ability_crystal_heart"),
+          toggle("dreamnail", "Dream Nail", () => l.abilities.dreamNail, (v) => (l.abilities.dreamNail = v), "ability_dream_nail"),
+          h("h2", {}, "Nail Arts"),
+          toggle("cyclone", "Cyclone Slash", () => l.nailArts.cyclone, (v) => (l.nailArts.cyclone = v), "art_cyclone_slash"),
+          toggle("greatslash", "Great Slash", () => l.nailArts.greatSlash, (v) => (l.nailArts.greatSlash = v), "art_great_slash"),
+          toggle("dashslash", "Dash Slash", () => l.nailArts.dashSlash, (v) => (l.nailArts.dashSlash = v), "art_dash_slash"),
           h("h2", {}, "Spells"),
           stepper("fireball", "Fireball", [...SPELL_NAMES.fireball], () => l.spells.fireball, (v) => (l.spells.fireball = v as 0 | 1 | 2), (v) => (v === 2 ? "spell_shade_soul" : "spell_vengeful_spirit")),
           stepper("quake", "Dive", [...SPELL_NAMES.quake], () => l.spells.quake, (v) => (l.spells.quake = v as 0 | 1 | 2), (v) => (v === 2 ? "spell_descending_dark" : "spell_desolate_dive")),
@@ -270,9 +286,11 @@ export class App {
     const loading = h("div", { class: "screen loading" }, h("div", { class: "loading-text" }, "Loading…"));
     this.ui.append(loading);
     this.ui.hidden = false;
-    let arena;
+    const fx = new FxLayer(this.hitFxLib);
+    let arena, charmArt;
     try {
       arena = await boss.build({ audio: this.audio, knight: this.knight });
+      [charmArt] = await Promise.all([loadCharmArt(this.loadout.charms, this.loadout.abilities), fx.loadCrack()]);
     } catch (e) {
       console.error(e);
       clear(this.ui);
@@ -282,14 +300,13 @@ export class App {
     }
     clear(this.ui);
     this.ui.hidden = true;
-    this.input.reset();
     this.input.enabled = true;
-    const fx = new FxLayer(this.hitFxLib);
-    await fx.loadCrack();
+    this.input.resume();
     // a fresh audio session per fight: everything the previous fight left playing (Gruz's buzz, loops) is cut
     this.audio.beginSession();
-    const fight = new Fight(this.ctx, arena, this.input, this.knight, this.audio, this.loadout, this.spellLib, fx);
+    const fight = new Fight(this.ctx, arena, this.input, this.knight, this.audio, this.loadout, this.spellLib, fx, charmArt);
     fight.debug.hitboxes = this.showInfo;
+    fight.debug.timeScale = this.gameSpeed;
     fight.onEnd = (o) => this.showResults(o);
     this.fight = fight;
     this.hud.reset(fight);
@@ -316,22 +333,26 @@ export class App {
     }
   }
 
+  /** Game Speed (pause menu): kept across retries. */
+  private gameSpeed = 1;
+
   private showPause() {
     const f = this.fight;
-    if (!f || f.ended || f.hero.cState.dead) return; // Die(): playerData.disablePause = true
+    if (!f || f.ended || (f.hero.disablePause && !f.debug.paused)) return;
     f.debug.paused = true;
+    f.shake.cancel(); // SetPausedState: StopCameraShake
     this.input.enabled = false;
-    this.input.reset();
-    this.audio.setSessionMuted(true);
+    this.audio.setPaused(true);
     // (a boss title on screen stays: it runs on scaled game time, so it freezes with the fight)
     const resume = () => {
       this.unmount();
       this.screen = "fight";
       f.debug.paused = false;
-      this.input.reset();
+      f.hero.unpaused = true;
       this.input.enabled = true;
+      this.input.resume();
       this.pauseLatch = true; // the key that closed the menu may still be held
-      this.audio.setSessionMuted(false);
+      this.audio.setPaused(false);
     };
     const speeds = [1, 0.5, 0.25];
     const el = h("div", { class: "screen pause" },
@@ -340,7 +361,7 @@ export class App {
         this.item("Resume", resume),
         this.item("Restart Fight", () => { this.boss && void this.startFight(this.boss); }),
         this.item(`Game Speed: ${f.debug.timeScale}×`, () => {
-          f.debug.timeScale = speeds[(speeds.indexOf(f.debug.timeScale) + 1) % speeds.length];
+          this.gameSpeed = f.debug.timeScale = speeds[(speeds.indexOf(f.debug.timeScale) + 1) % speeds.length];
           this.showPauseAgain();
         }),
         this.item(`Hitboxes: ${f.debug.hitboxes ? "On" : "Off"}`, () => {
@@ -462,13 +483,14 @@ export class App {
   // ---- audio
 
   showAudio(back: () => void) {
-    const v = loadVolumesSafe(this.audio);
+    const v = loadVolumes();
     const stepper = (label: string, key: "master" | "sfx" | "music") => {
       const el = h("button", { class: "equip-stepper", "data-nav": true, "data-adjust": true },
         h("span", { class: "name" }, label), h("span", { class: "value" }, "‹ ", String(Math.round(v[key] * 10)), " ›"));
       const set = (d: number) => {
         v[key] = Math.min(1, Math.max(0, Math.round((v[key] + d) * 10) / 10));
         this.audio.setVolumes(v);
+        saveVolumes(v);
         const idx = this.nav?.index ?? 0;
         this.showAudio(back);
         this.nav?.select(idx);
@@ -514,16 +536,6 @@ export class App {
       `${f.stats().fps.toFixed(0)} fps · F1 hides`,
     ].join("\n");
   }
-}
-
-function loadVolumesSafe(_a: AudioSystem) {
-  try {
-    const raw = localStorage.getItem("hkbt.volume.v1");
-    if (raw) return { master: 1, sfx: 1, music: 0.8, ...JSON.parse(raw) };
-  } catch {
-    /* storage unavailable */
-  }
-  return { master: 1, sfx: 1, music: 0.8 };
 }
 
 export { type Screen };

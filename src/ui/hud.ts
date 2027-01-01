@@ -3,6 +3,13 @@
 // HUD-camera units: orthographic size 8.7107, anchored top-left, +y up.
 import { assetUrl, loadImage } from "../engine/assets";
 import type { Fight } from "../game/fight";
+import { SpriteLibrary } from "../engine/tk2d";
+import { ParticleLib } from "../render/particles";
+import { HEALTH_PARTICLES, HudHealth, type HudSprite } from "./hudHealth";
+import { Time } from "../engine/time";
+import { HudSoul, SOUL_TREE } from "./hudSoul";
+import { GeoCounter } from "./geoCounter";
+import { DreamMsg, loadDreamText } from "./dreamMsg";
 import { drawAreaTitle, loadAreaTitle } from "./areaTitle";
 
 interface StaticMeta { file: string; ox: number; oy: number; ppu: number; w: number; h: number }
@@ -11,7 +18,7 @@ interface HudJson {
   camera: { orthographicSize: number; halfWidthUnits16x9: number };
   sprites: { statics: Record<string, StaticMeta> };
   health: { positions: [number, number][]; maskScale: [number, number] };
-  soul: { liquidWorldX: number; liquidWorldYAt0: number; liquidYPerMP: number; maskRect: { cx: number; cy: number; w: number; h: number }; cantHealTint: number[] };
+  soul: { liquidWorldX: number; liquidWorldYAt0: number; liquidYPerMP: number; maskRect: { cx: number; cy: number; w: number; h: number }; };
   elements: Record<string, { pos: [number, number]; scale: [number, number] }> & {
     vessels?: { pos: [number, number]; scale: [number, number] }[];
   };
@@ -20,20 +27,25 @@ interface HudJson {
 export class Hud {
   private data: HudJson | null = null;
   private img: Record<string, HTMLImageElement> = {};
-  private soulShown = 0;
-  private lastHealth = -1;
-  private flash: number[] = [];
-  private scratch: HTMLCanvasElement | null = null;
-  /** Liquid tk2dSprite colour: "Liquid Control" eases 1 ↔ cantHealTint (0.431) over 0.2 s (linear). */
-  private liquidTint = 1;
+  private soul: HudSoul | null = null;
+  private liquidLib: SpriteLibrary | null = null;
+  private animLib: SpriteLibrary | null = null;
+  private particles: ParticleLib | null = null;
+  private health: HudHealth | null = null;
+  private dreamMsg: DreamMsg | null = null;
+  private geo: GeoCounter | null = null;
 
   async load() {
     void loadAreaTitle();
+    void loadDreamText();
     try {
       const res = await fetch(assetUrl("/extracted/ui/hud/hud.json"));
       if (!res.ok) return;
       this.data = await res.json();
-      const names = ["hud_frame", "health_full", "health_empty", "health_blue", "soul_liquid", "soul_orb_mask", "vessel_empty", "vessel_full", "soul_orb_glow0000"];
+      this.animLib = await SpriteLibrary.load("/extracted/ui/hud/hud_anim");
+      this.liquidLib = await SpriteLibrary.load("/extracted/ui/hud/soul_fill");
+      this.particles = await ParticleLib.require([...HEALTH_PARTICLES, SOUL_TREE]);
+      const names = ["vignette_low_health", "light_effect_v02", "soul_orb_mask", "soul_orb_eyes", "soul_orb_glow0000", "soul_orb_glow0015", "white_light", "Dream_Nail_Dialogue_Backboard", "pop_up_backboard"];
       await Promise.all(names.map(async (n) => {
         const meta = this.data!.sprites.statics[n];
         const file = meta?.file ?? `${n}.png`;
@@ -49,20 +61,24 @@ export class Hud {
   }
 
   reset(f: Fight) {
-    this.soulShown = f.hero.playerData.MPCharge;
-    this.lastHealth = f.hero.playerData.health;
-    this.flash = [];
-    this.liquidTint = f.hero.playerData.MPCharge < 33 ? this.cantHealTint() : 1;
-  }
-
-  private cantHealTint() {
-    return this.data?.soul.cantHealTint?.[0] ?? 0.431;
+    const sprite = (n: string): HudSprite | undefined => {
+      const m = this.data?.sprites.statics[n];
+      return m && this.img[n] ? { img: this.img[n], w: m.w, h: m.h, ppu: m.ppu } : undefined;
+    };
+    this.health = this.animLib && new HudHealth(this.animLib, this.particles, { vignette: sprite("vignette_low_health"), light: sprite("light_effect_v02") }, f);
+    const gs = this.data?.elements.geoSprite, gt = this.data?.elements.geoText;
+    this.geo = this.animLib && gs && gt ? new GeoCounter(this.animLib, { sprite: gs.pos, text: gt.pos }, f) : null;
+    this.dreamMsg = new DreamMsg(f, sprite("Dream_Nail_Dialogue_Backboard"), sprite("pop_up_backboard"));
+    this.soul = this.animLib && this.data && new HudSoul(this.animLib, this.particles, {
+      liquidLib: this.liquidLib, mask: sprite("soul_orb_mask") ?? (this.img.soul_orb_mask && { img: this.img.soul_orb_mask, w: 1, h: 1, ppu: 1 }),
+      eyes: sprite("soul_orb_eyes"), glow: sprite("soul_orb_glow0000"), pulse: sprite("soul_orb_glow0015"), white: sprite("white_light"),
+      vessels: this.data.elements.vessels ?? [], maskRect: this.data.soul.maskRect,
+    }, f);
   }
 
   draw(ctx: CanvasRenderingContext2D, f: Fight, dt: number) {
     const d = this.data;
     if (!d) return;
-    const pd = f.hero.playerData;
     // HUD camera rect = the scene camera viewport (ForceCameraAspect); orthographicSize × heightMult with
     // Anchor TL moved up by the extra size, so the layout stays pinned to the viewport's top-left
     const vp = f.viewport ?? { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height, heightMult: 1 };
@@ -74,88 +90,15 @@ export class Hud {
     const sy = (y: number) => vp.y + (ortho - y) * ppu;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-    const drawStatic = (name: string, x: number, y: number, scale = 1, alpha = 1) => {
-      const im = this.img[name];
-      const m = d.sprites.statics[name];
-      if (!im || !m) return;
-      ctx.globalAlpha = alpha;
-      ctx.drawImage(im, sx(x + m.ox * scale), sy(y + m.oy * scale), (m.w / m.ppu) * scale * ppu, (m.h / m.ppu) * scale * ppu);
-      ctx.globalAlpha = 1;
-    };
+    // soul orb: frame, liquid, eyes, glow and vessels
+    const gdt = f.debug.paused ? 0 : dt * f.debug.timeScale * Time.timeScale;
+    this.soul?.update(gdt);
+    this.soul?.draw(ctx, sx(0), sy(0), ppu);
 
-    const frame = d.elements.hudFrame;
-    drawStatic("hud_frame", frame?.pos[0] ?? -11.58, frame?.pos[1] ?? 6.62);
-
-    // soul liquid rises 0.0171 units per MP, masked by the orb shape
-    this.soulShown += (pd.MPCharge - this.soulShown) * Math.min(1, dt * 12);
-    {
-      const target = pd.MPCharge < 33 ? this.cantHealTint() : 1;
-      const step = ((1 - this.cantHealTint()) / 0.2) * dt;
-      this.liquidTint = target < this.liquidTint ? Math.max(target, this.liquidTint - step) : Math.min(target, this.liquidTint + step);
-    }
-    const liq = this.img.soul_liquid, mask = this.img.soul_orb_mask, lm = d.sprites.statics.soul_liquid;
-    const mr = d.soul.maskRect;
-    if (liq && mask && lm && this.soulShown > 0.5) {
-      const W = Math.ceil(mr.w * ppu), Hh = Math.ceil(mr.h * ppu);
-      if (!this.scratch) this.scratch = document.createElement("canvas");
-      const c = this.scratch;
-      if (c.width !== W || c.height !== Hh) { c.width = W; c.height = Hh; }
-      const s = c.getContext("2d")!;
-      s.globalCompositeOperation = "source-over";
-      s.clearRect(0, 0, W, Hh);
-      const ly = d.soul.liquidWorldYAt0 + this.soulShown * d.soul.liquidYPerMP;
-      const ox = mr.cx - mr.w / 2, oy = mr.cy + mr.h / 2;
-      const lscale = 1.4;
-      s.drawImage(liq, (d.soul.liquidWorldX + lm.ox * lscale - ox) * ppu, (oy - (ly + lm.oy * lscale)) * ppu, (lm.w / lm.ppu) * lscale * ppu, (lm.h / lm.ppu) * lscale * ppu);
-      if (this.liquidTint < 0.999) {
-        // tk2dSprite colour multiply (can't heal: 0.431), keeping the liquid's own alpha
-        const v = Math.round(this.liquidTint * 255);
-        s.globalCompositeOperation = "multiply";
-        s.fillStyle = `rgb(${v},${v},${v})`;
-        s.fillRect(0, 0, W, Hh);
-        s.globalCompositeOperation = "destination-in";
-        s.drawImage(liq, (d.soul.liquidWorldX + lm.ox * lscale - ox) * ppu, (oy - (ly + lm.oy * lscale)) * ppu, (lm.w / lm.ppu) * lscale * ppu, (lm.h / lm.ppu) * lscale * ppu);
-      }
-      s.globalCompositeOperation = "destination-in";
-      s.drawImage(mask, 0, 0, W, Hh);
-      ctx.drawImage(c, sx(ox), sy(oy));
-    }
-    // "Orb Full" glow when soul is full
-    if (pd.MPCharge >= pd.maxMP) {
-      const g = d.elements.soulOrbFull;
-      if (g) drawStatic("soul_orb_glow0000", g.pos[0], g.pos[1], g.scale[0], 0.6);
-    }
-    // soul vessels (reserve): Soul Orb/Vessels/Vessel 1..4 transforms from hud.json, scale 0.75
-    const vessels = Math.round(pd.MPReserveMax / 33);
-    const vpos = d.elements.vessels ?? [];
-    for (let i = 0; i < vessels && i < vpos.length; i++) {
-      const amt = Math.max(0, Math.min(1, (pd.MPReserve - i * 33) / 33));
-      const [vx, vy] = vpos[i].pos, vs = vpos[i].scale[0];
-      drawStatic("vessel_empty", vx, vy, vs);
-      if (amt > 0) drawStatic("vessel_full", vx, vy, vs, amt);
-    }
-
-    // masks
-    if (pd.health < this.lastHealth) for (let i = pd.health; i < this.lastHealth; i++) this.flash[i] = 0.35;
-    this.lastHealth = pd.health;
-    const ms = d.health.maskScale[0];
-    const total = pd.maxHealth + pd.healthBlue;
-    const pos = d.health.positions;
-    for (let i = 0; i < total; i++) {
-      // the HUD prefab places 11 masks; more (lifeblood, Joni's) continue the row at the same spacing
-      const last = pos.length - 1;
-      const step = last > 0 ? pos[last][0] - pos[last - 1][0] : 0.94;
-      const [x, y] = i <= last ? pos[i] : [pos[last][0] + (i - last) * step, pos[last][1]];
-      if (i >= pd.maxHealth) drawStatic("health_blue", x, y, ms);
-      else if (i < pd.health) drawStatic("health_full", x, y, ms);
-      else drawStatic("health_empty", x, y, ms, 0.9);
-      if (this.flash[i] > 0) {
-        this.flash[i] -= dt;
-        ctx.globalCompositeOperation = "lighter";
-        drawStatic("health_full", x, y, ms, Math.max(0, this.flash[i] * 2.5));
-        ctx.globalCompositeOperation = "source-over";
-      }
-    }
+    // masks, lifeblood, Baldur Shell icon and the one-mask effects
+    this.health?.draw(ctx, dt, sx(0), sy(0), ppu, this.soul?.particleDrawables);
+    this.geo?.draw(ctx, f, gdt, sx(0), sy(0), ppu);
+    this.dreamMsg?.draw(ctx, f, dt, vp, ppu);
     // HudCamera/Area Title Holder/Area Title (boss title card)
     drawAreaTitle(ctx, f, vp);
   }

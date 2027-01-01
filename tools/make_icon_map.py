@@ -15,5 +15,6 @@ for f in os.listdir(os.path.join(UI, "icons", "arts")):
 for f in sorted(os.listdir(os.path.join(UI, "icons", "nails"))):
     m[f"nail_{int(f.split('_')[1]) - 1}"] = f"icons/nails/{f}"
 m["boss_gruz_mother"] = "icons/journal/gruz_mother_portrait.png"
+m["boss_training"] = m["nail_0"]
 json.dump(m, open(os.path.join(UI, "icons.json"), "w"), indent=1)
 print(len(m), "icons")

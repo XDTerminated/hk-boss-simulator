@@ -1,7 +1,7 @@
 // Everything chosen before a fight. Persisted per browser.
 
 export interface Loadout {
-  abilities: { mothwingCloak: boolean; shadeCloak: boolean; mantisClaw: boolean; monarchWings: boolean; crystalHeart: boolean };
+  abilities: { mothwingCloak: boolean; shadeCloak: boolean; mantisClaw: boolean; monarchWings: boolean; crystalHeart: boolean; dreamNail: boolean };
   spells: { fireball: 0 | 1 | 2; quake: 0 | 1 | 2; scream: 0 | 1 | 2 };
   nailArts: { cyclone: boolean; greatSlash: boolean; dashSlash: boolean };
   /** 0 = Old Nail … 4 = Pure Nail */
@@ -22,7 +22,7 @@ export interface CharmInfo {
 }
 
 // PlayerData.charmCost_N defaults (1.5.12620)
-const COSTS = [0, 1, 1, 1, 2, 2, 2, 3, 2, 3, 1, 3, 1, 3, 1, 2, 2, 1, 2, 3, 2, 4, 2, 2, 2, 3, 1, 4, 2, 4, 1, 2, 3, 2, 4, 3, 5, 1, 3, 2, 2];
+export const COSTS = [0, 1, 1, 1, 2, 2, 2, 3, 2, 3, 1, 3, 1, 3, 1, 2, 2, 1, 2, 3, 2, 4, 2, 2, 2, 3, 1, 4, 2, 4, 1, 2, 3, 2, 4, 3, 5, 1, 3, 2, 3]; // (40: Nymm sets Carefree Melody's cost to 3)
 const NAMES = [
   "", "Gathering Swarm", "Wayward Compass", "Grubsong", "Stalwart Shell", "Baldur Shell", "Fury of the Fallen", "Quick Focus",
   "Lifeblood Heart", "Lifeblood Core", "Defender's Crest", "Flukenest", "Thorns of Agony", "Mark of Pride", "Steady Body",
@@ -34,7 +34,9 @@ const NAMES = [
 
 /** Charms whose effects are simulated. Updated as features land. */
 // 1, 2, 24 have no effect in a boss fight (geo / map), so they count as faithfully "simulated".
-export const IMPLEMENTED_CHARMS = new Set<number>([1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 14, 15, 16, 18, 19, 20, 21, 23, 24, 25, 27, 31, 32, 33, 34, 37]);
+export const IMPLEMENTED_CHARMS = new Set<number>([
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+]);
 
 export const CHARMS: CharmInfo[] = NAMES.slice(1).map((name, i) => ({
   id: i + 1,
@@ -53,7 +55,7 @@ export const SPELL_NAMES = {
 
 export function defaultLoadout(): Loadout {
   return {
-    abilities: { mothwingCloak: true, shadeCloak: true, mantisClaw: true, monarchWings: true, crystalHeart: false },
+    abilities: { mothwingCloak: true, shadeCloak: true, mantisClaw: true, monarchWings: true, crystalHeart: false, dreamNail: false },
     spells: { fireball: 1, quake: 1, scream: 1 },
     nailArts: { cyclone: false, greatSlash: false, dashSlash: false },
     nailLevel: 1,

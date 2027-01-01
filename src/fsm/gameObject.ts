@@ -140,8 +140,13 @@ export class GO {
   triggerContacts = new Set<GO>();
   /** Recoil component (enemy knockback when hit). */
   recoil: { speedBase: number; duration: number; state: 0 | 1; dir: number; speed: number; time: number; sweeping: boolean } | null = null;
+  /** EnemyDreamnailReaction: convoTitle and convoAmount. */
+  dream: { title: string; amount: number } | null = null;
+  recoilBy: ((dir: number, magnitude: number) => void) | undefined = undefined;
   /** ObjectBounce.bounceFactor (0 = no ObjectBounce component). */
   bounceFactor = 0;
+  /** ObjectBounce's sound, when it has one. */
+  onBounce: (() => void) | null = null;
   /** ObjectBounce private state: speed/direction sampled every 4th FixedUpdate; lastPos starts at (0,0) as in Unity. */
   objectBounce = { speed: 0, velocity: { x: 0, y: 0 } as Vec2, lastPos: { x: 0, y: 0 } as Vec2, stepCounter: 0 };
   /** Velocity before the last physics step. */
@@ -186,6 +191,7 @@ export class GO {
     const disable = (g: GO) => {
       if (!g.activeSelf) return;
       g.onDisable?.();
+      g.flash?.cancel(); // SpriteFlash.OnDisable
       for (const c of g.children) disable(c);
     };
     disable(this);

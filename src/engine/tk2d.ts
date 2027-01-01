@@ -4,7 +4,7 @@ import { assetUrl, loadImage } from "./assets";
 
 export type WrapMode = "Loop" | "LoopSection" | "Once" | "PingPong" | "RandomFrame" | "RandomLoop" | "Single";
 
-export interface Frame { s: number; x: number; y: number; w: number; h: number; ox: number; oy: number; n: string }
+export interface Frame { s: number; x: number; y: number; w: number; h: number; ox: number; oy: number; n: string; /** Blend mode of the sprite's material (Screen, LinearDodge). */ b?: GlobalCompositeOperation }
 export interface Clip { name: string; fps: number; loopStart: number; wrapMode: WrapMode; frames: number[] }
 
 export class SpriteLibrary {
@@ -38,6 +38,12 @@ export class SpriteLibrary {
     return new SpriteLibrary(data.ppu, sheets, data.frames, clips);
   }
 
+  /** tk2dSpriteAnimationClip.Duration */
+  clipLength(name: string) {
+    const c = this.clips.get(name);
+    return c ? c.frames.length / c.fps : 0;
+  }
+
   clip(name: string): Clip {
     const c = this.clips.get(name);
     if (!c) throw new Error(`Unable to find clip '${name}' in library`);
@@ -56,6 +62,7 @@ export class SpriteLibrary {
     if (rotation) ctx.rotate(rotation);
     ctx.scale(scaleX, -scaleY); // flip to image space (+y down)
     ctx.globalAlpha = alpha * (fx?.color?.[3] ?? 1);
+    if (f.b) ctx.globalCompositeOperation = f.b;
     if (fx?.additive) ctx.globalCompositeOperation = "lighter";
     if (fx && needsFx(fx)) {
       const src = renderFx(this.sheets[f.s], f, fx);

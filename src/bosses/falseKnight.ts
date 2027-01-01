@@ -3,7 +3,7 @@
 // components the FSMs lean on (HealthManager, EnemyHitEffectsArmoured, InfectedEnemyEffects, TinkEffect,
 // RecycleAfter2dtkAnimation, DeactivateAfter2dtkAnimation, RandomScale, MusicRegion, CameraLockArea, tk2d sprite
 // colliders…) are reproduced here from their decompiled sources. Object values come from
-// reference/extracted/false_knight/*.json (see reference/false_knight_notes.md).
+// the scene files level46 and level48.
 import { assetUrl, loadImage, loadJson } from "../engine/assets";
 import { type Collider, Layer, layerMask, type Vec2 } from "../engine/physics";
 import { SpriteLibrary } from "../engine/tk2d";
@@ -19,8 +19,11 @@ import type { ParticleLib } from "../render/particles";
 import { Scene } from "../render/scene";
 import type { BossEntry } from "./registry";
 import { sceneCamera } from "./sceneArena";
+import { loadSpriteColliders } from "./spriteColliders";
+import { tinkEffect } from "./tink";
+import { loadSplat, splatAnimation } from "./splat";
 import { audioHost } from "../fsm/host";
-import { AUDIO_PLAYER_ACTOR, BLOCK_HIT, BREAKABLE_WALL, FALSE_KNIGHT, MACE_HEAD_BUG, STUN_EFFECT, ZOMBIE } from "../engine/audioSources";
+import { AUDIO_PLAYER_ACTOR, BREAKABLE_WALL, FALSE_KNIGHT, MACE_HEAD_BUG, STUN_EFFECT, ZOMBIE } from "../engine/audioSources";
 
 const BASE = "/extracted/scenes/Crossroads_10";
 const BOSS = "/extracted/scenes/Crossroads_10_boss";
@@ -37,29 +40,29 @@ const FSM_FILES = [
   "Breakable__Break", "Breakable__Activation FX", "Piece 1__FSM", "Piece 2__FSM",
   "Battle Gate__BG Control", "Battle Gate 1__BG Control", "Battle Gate 2__BG Control", "Battle Gate 2 (1)__BG Control",
   "Battle Gate 3__BG Control", "Zombie Barger__Zombie Swipe", "Zombie Hornhead__Zombie Swipe", "Zombie Runner__Zombie Swipe",
-  "Staff Head__Mace Control", "Mace Head Bug__Mace Control", "Mace Head Bug__enemy_dreamnail_reaction",
+  "Staff Head__Mace Control", "Mace Head Bug__Mace Control",
 ];
 
 /**
  * The three husks the Battle Scene places in the arena (Battle Scene/Pre Battle Enemies): Walker patrols, the
  * "Zombie Swipe" lunge, HealthManager 15, Recoil, InfectedEnemyEffects, EnemyDeathEffects (Infected) with their
- * corpse prefabs. Values from reference/extracted/false_knight/level48_battle_scene.json and the corpse prefabs.
+ * corpse prefabs. Values from level48 and the corpse prefabs.
  */
 const HUSKS = [
   {
-    name: "Zombie Barger", lib: "zombie_barger", x: 16.49372, y: 27.77603, box: [0.01562, -0.60938, 1.21875, 1.75], recoil: 10,
+    name: "Zombie Barger", lib: "zombie_barger", x: 16.49372, y: 27.77603, geo: 3, box: [0.01562, -0.60938, 1.21875, 1.75], recoil: 10,
     range: [12.05372, 25.90073, 8.88, 2.23011], dust: [0.59, -1.34],
     walker: { pauseTimeMin: 1, pauseTimeMax: 1.5, pauseWaitMin: 1.5, pauseWaitMax: 4, walkSpeedL: -1.5, walkSpeedR: 1.5 },
     corpse: "Corpse Zombie Basic Three", corpseBox: [-0.05595, -0.68141, 0.86513, 0.97274],
   },
   {
-    name: "Zombie Hornhead", lib: "zombie_hornhead", x: 27.11, y: 27.56717, box: [0.04688, -0.59375, 1.0625, 1.78125], recoil: 15,
+    name: "Zombie Hornhead", lib: "zombie_hornhead", x: 27.11, y: 27.56717, geo: 4, box: [0.04688, -0.59375, 1.0625, 1.78125], recoil: 15,
     range: [21.54, 25.66717, 11.14, 2.84], dust: [0.49, -1.44],
     walker: { pauseTimeMin: 2.5, pauseTimeMax: 1.5, pauseWaitMin: 4.5, pauseWaitMax: 2, walkSpeedL: -2.5, walkSpeedR: 2.5 },
     corpse: "Corpse Zombie Basic Five", corpseBox: [-0.02344, -0.75, 1.48438, 1.09375],
   },
   {
-    name: "Zombie Runner", lib: "zombie_runner", x: 40.69, y: 27.6368, box: [-0.17188, -0.625, 1.21875, 1.625], recoil: 10,
+    name: "Zombie Runner", lib: "zombie_runner", x: 40.69, y: 27.6368, geo: 3, box: [-0.17188, -0.625, 1.21875, 1.625], recoil: 10,
     range: [35.12, 25.4318, 11.14, 2.39925], dust: [0.38, -1.31],
     walker: { pauseTimeMin: 2.5, pauseTimeMax: 1.5, pauseWaitMin: 4, pauseWaitMax: 1.5, walkSpeedL: -1.5, walkSpeedR: 1.5 },
     corpse: "Corpse Zombie Basic One", corpseBox: [0.03125, -0.72656, 1.21875, 1.26562],
@@ -87,6 +90,7 @@ interface Assets {
   spurt: SpriteLibrary;
   gates: SpriteLibrary;
   props: Record<string, StaticSprite>;
+  splat: StaticSprite[];
   fsm: Record<string, FsmData>;
   husks: Record<string, { lib: SpriteLibrary; colliders: SpriteCollider[] }>;
   /** The rooms' and the fight's ParticleSystems (tools/export_particles.py). */
@@ -120,17 +124,6 @@ async function loadProps(): Promise<Record<string, StaticSprite>> {
   return out;
 }
 
-/** colliders.json (tools/export_tk2d_colliders.py) → per library frame. */
-async function loadSpriteColliders(lib: SpriteLibrary, base = LIB): Promise<SpriteCollider[]> {
-  const data = await loadJson<{ sprites: Record<string, { type: string; box?: number[] }> }>(`${base}/colliders.json`);
-  return lib.frames.map((f) => {
-    const s = data.sprites[f.n];
-    if (!s || s.type === "Unset") return undefined;
-    if (s.type === "Box" && s.box) return { offset: { x: s.box[0], y: s.box[1] }, size: { x: s.box[2], y: s.box[3] } };
-    return null;
-  });
-}
-
 export const falseKnightEntry: BossEntry = {
   id: "false_knight",
   name: "False Knight",
@@ -138,17 +131,18 @@ export const falseKnightEntry: BossEntry = {
   description: "A maggot in a stolen shell crashes down from the ceiling. Break the armour, strike the head, and mind the barrels.",
   portrait: "/extracted/ui/icons/journal/false_knight_portrait.png",
   async build(ctx) {
-    const [base, boss, fk, spurt, gates, props, fsmList, particles] = await Promise.all([
+    const [base, boss, fk, spurt, gates, props, splat, fsmList, particles] = await Promise.all([
       Scene.load(BASE, { skipSprite: dynamicSprite }),
       Scene.load(BOSS, { skipSprite: dynamicSprite }),
       SpriteLibrary.load(LIB),
       SpriteLibrary.load(`${LIB}/shockwave`),
       SpriteLibrary.load("/extracted/props/gates"),
       loadProps(),
+      loadSplat(),
       Promise.all(FSM_FILES.map((f) => loadFsm(`${FSM}/${encodeURIComponent(f)}.json`))),
       Effects.loadParticles(["level46", "level48", ...PARTICLE_PREFABS]),
     ]);
-    const fkColliders = await loadSpriteColliders(fk);
+    const fkColliders = await loadSpriteColliders(fk, LIB);
     const huskLibs = await Promise.all(HUSKS.map(async (h) => {
       const base = `/extracted/enemies/${h.lib}`;
       const lib = await SpriteLibrary.load(base);
@@ -157,7 +151,7 @@ export const falseKnightEntry: BossEntry = {
     void ctx.audio?.loadBank("/extracted/audio/false_knight", "false_knight");
     base.absorb(boss);
     const fsm = Object.fromEntries(FSM_FILES.map((f, i) => [f, fsmList[i]]));
-    return buildArena({ scene: base, fk, fkColliders, spurt, gates, props, fsm, husks: Object.fromEntries(huskLibs), particles });
+    return buildArena({ scene: base, fk, fkColliders, spurt, gates, props, splat, fsm, husks: Object.fromEntries(huskLibs), particles });
   },
 };
 
@@ -182,6 +176,11 @@ function buildArena(a: Assets): Arena {
       effects = new Effects(fight, a.particles);
       fw = buildWorld(fight, a, effects);
       fight.enemies.push(fw);
+      // SceneManager of Crossroads_10: snapshot "Silent", no cue of its own (the Crossroads cue keeps playing from the
+      // room before; the Music Region below fades its Tension channel in), same cave atmosphere
+      fight.audio?.applyMusicCue("Crossroads");
+      fight.audio?.musicSnapshot("Silent", 6);
+      fight.audio?.applyAtmosCue("Cave", 0.5);
     },
     update(fight, dt) {
       effects?.update(dt);
@@ -197,15 +196,11 @@ function buildArena(a: Assets): Arena {
 function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   const world = a.scene.world;
   const audio = fight.audio;
-  const music = (clip: string, fade: number) => audio?.playMusic(clip, 0.9, Math.max(0.05, fade));
   const pd = new Map<string, boolean | number>(ATTEMPT_PLAYER_DATA);
   const w = new FsmWorld(fight, world, {
     ...audioHost(audio),
-    // MusicCue Boss1: one channel, "Boss Battle 1"
-    applyMusicCue: (cue) => cue === "Boss1" && music("Boss Battle 1", 0.05),
-    audioSnapshot: (name, t) => {
-      if (name === "Silent") audio?.stopMusic(Math.max(0.1, t));
-    },
+    applyMusicCue: (cue) => audio?.applyMusicCue(cue),
+    audioSnapshot: (name, t) => audio?.musicSnapshot(name, t), // (only Music mixer snapshots in these FSMs)
     spawn: (prefab, pos, rot, z, euler) => spawnPrefab(prefab, pos, rot, z ?? 0, euler),
     spawnParticles: (kind, pos, n, s0, s1, a0, a1) => fx.spawnRandom(kind, pos, n, s0, s1, a0, a1),
     cameraEvent: (name) => fx.cameraEvent(name),
@@ -247,8 +242,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   const gm = g.create("GameManager");
   gm.messages.set("FreezeMoment", (t) => {
     const type = Number(t);
-    if (type === 4 || type === 5) fight.co.start(fight.FreezeMoment(0.01, 0.25, 0.1, 0));
-    else fight.freezeMomentType(type);
+    fight.freezeMomentType(type);
   });
   w.globals.get("GameManager").value = gm;
 
@@ -308,7 +302,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   musicRegion.lx = 50.934 - battle.x;
   musicRegion.ly = 10.892 - battle.y;
   boxAt(musicRegion, [1.22839, 8.14735, 72.59017, 59.37849], true);
-  musicRegion.onTriggerEnter.add((o) => o.layer === Layer.PLAYER && music("S19 Optional Drone", 2));
+  musicRegion.onTriggerEnter.add((o) => o.layer === Layer.PLAYER && audio?.musicSnapshot("Tension Only", 2));
 
   // CameraLockArea B (fight) and B2 (before): Battle Control swaps them; OnDisable releases the lock
   for (const n of ["CameraLockArea B", "CameraLockArea B2"]) {
@@ -461,7 +455,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   tinger.layer = Layer.ENEMIES;
   tinger.activeSelf = false;
   tinger.box = { offset: { x: 0.3842, y: -2.86289 }, size: { x: 2.9086, y: 2.46243 }, isTrigger: true };
-  tinkEffect(tinger);
+  tinkEffect(tinger, fight, fx);
 
   const armourHit = fkChild("Armour Hit", 0, -2.22, -0.001);
   armourHit.rot = 134.38383;
@@ -483,12 +477,14 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
       // AudioEvent.SpawnAndPlayOneShot(Audio Player Actor, transform.position)
       audio?.play("false_knight_damage_armour", { pitch: 0.85 + Math.random() * 0.3, source: AUDIO_PLAYER_ACTOR, at: { x: fk.x, y: fk.y, z: fk.z } });
       flashWithChildren(fk, "flashArmoured");
-      fx.instantiate("Dust Hit Med R", { x: fk.x, y: fk.y - 2 }, fk.z); // dustHit.Spawn(position + effectOrigin (0, -2))
       const dir = cardinalDirection(actualDirection(h, fk));
+      // dustHit.Spawn(position + effectOrigin (0, -2)), turned by the hit's direction
+      fx.instantiate("Dust Hit Med R", { x: fk.x, y: fk.y - 2 }, -0.01, { euler: [[180, 90, 270], [270, 90, 270], [0, 90, 270], [-72.5, -180, -180]][dir] });
       armourHit.sendEvent(["ARMOUR HIT R", "ARMOUR HIT U", "ARMOUR HIT L", "ARMOUR HIT D"][dir]);
     },
   });
   fkHealth.hasSpecialDeath = true;
+  fk.dream = { title: "FALSE_KNIGHT", amount: 3 };
   fkHealth.preventInvincibleEffect = true;
 
   const headHealth = w.addHealth(head, 40, {
@@ -567,12 +563,17 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   particles(childAt("Dust Break 1", broken, 9.539, 30.31, 0.16), "level46", "Fk Break Wall/Broken/Dust Break 1");
   // Battle Gate Break Effect (playOnAwake when Broken appears)
   fx.attach(child("Battle Gate Break Effect", broken), "level46", "Fk Break Wall/Broken/Battle Gate Break Effect", true);
-  // Roof Collider: NonSlider polygon over the hole (two boxes along its outline). Its Roof Control FSM (cancel the
-  // Knight's jump/superdash on contact) needs the Knight's own collision callbacks: not attached.
+  // Roof Collider: NonSlider polygon over the hole (two boxes along its outline). Its Roof Control FSM cancels the
+  // Knight's jump and superdash on contact: HeroController.OnCollisionEnter2D does that for the "CancelsJump" tag.
   const roof = childAt("Roof Collider", broken, 9.449, 32.42, -0.27);
   roof.layer = Layer.TERRAIN;
   roof.worldColliders = [rectCollider("Roof Collider", [9.449 - 1.44013, 32.42 + 0.71662, 0.95612, 2.58196], false), rectCollider("Roof Collider", [9.449 - 0.48401, 32.42 + 1.20443, 2.02841, 2.09415], false)];
-  for (const c of roof.worldColliders) c.tags = new Set(["NonSlider"]);
+  // the sloped part of its underside, (-0.484, 0.7166) to (0.7478, 1.2044), in 0.06-unit steps
+  for (let i = 0; i < 8; i++) {
+    const x = -0.484 + (1.2318 * i) / 8, y = 0.7166 + (0.4878 * (i + 0.5)) / 8;
+    roof.worldColliders.push(rectCollider("Roof Collider", [9.449 + x, 32.42 + y, 1.2318 / 8, 1.25 - y], false));
+  }
+  for (const c of roof.worldColliders) c.tags = new Set(["NonSlider", "CancelsJump"]);
   const repaired = wallPart("Repaired", "FK_break__0006_wall_metal", 9.449, 32.42, -0.27, false);
   repaired.worldColliders = [rectCollider("Repaired", [8.00519, 29.9931, 2.99293, 3.00592], false)];
   invincibleScenery(repaired, [8.00519, 29.9931, 2.99293, 3.00592]);
@@ -589,7 +590,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     gate.terrainCollider = a.scene.named.get(m.name) ?? null;
     const [rx, ry, rw, rh] = m.box.rect;
     gate.box = { offset: { x: rx + rw / 2 - m.pos[0], y: ry + rh / 2 - m.pos[1] }, size: { x: rw, y: rh }, isTrigger: false };
-    tinkEffect(gate);
+    tinkEffect(gate, fight, fx);
     // Close Effect: local (0, -0.47) scale 1.5, MeshRenderer off, "BG Effect" plays automatically
     const close = child("Close Effect", gate, 0, -0.47);
     close.sx = close.sy = 1.5;
@@ -637,6 +638,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     z.addBody(world, { offset: { x: h.box[0], y: h.box[1] }, size: { x: h.box[2], y: h.box[3] }, isTrigger: false }, 1, layerMask(Layer.TERRAIN));
     z.setPosition(h.x, h.y);
     z.damageHero = { amount: 1, hazardType: 1, shadowDashHazard: false };
+    z.dream = { title: "ZOMBIE", amount: 10 };
     z.recoil = { speedBase: h.recoil, duration: 0.15, state: 0, dir: 0, speed: 0, time: 0, sweeping: false };
     // AudioSource: zombie_five_footstep (loop), played/stopped by the Walker
     z.audioClip = "zombie_five_footstep";
@@ -671,7 +673,10 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
       effectOrigin: { x: 0, y: -0.2 },
       strikeEffect: true,
       onHit: (_h, dir) => fx.infectedHit({ x: z.x, y: z.y - 0.2 }, dir, { x: z.x, y: z.y }, z.z),
-      onDeath: (dir, type) => huskDeath(z, h, dir, type),
+      onDeath: (dir, type) => {
+        fx.enemyGeo({ x: z.x, y: z.y - 0.2 }, h.geo);
+        huskDeath(z, h, dir, type);
+      },
     });
     w.addFsm(z, a.fsm[`${h.name}__Zombie Swipe`]);
   }
@@ -690,6 +695,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     corpse.bounceFactor = 0.2;
     // the corpse prefab's Corpse Steam (playOnAwake; stopped after the land effects delay)
     const steam = fx.attach(child("Corpse Steam", corpse), h.corpse, "Corpse Steam", true);
+    const burn = fx.burnCorpse(corpse, h.corpse, type);
     // EmitCorpse: corpseFlingSpeed 15, corpseFacesRight false
     let ang = 90, speed = 15;
     switch (dir === null ? -1 : cardinalDirection(dir)) {
@@ -711,8 +717,10 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     corpse.onCollisionEnter.add(onContact);
     corpse.onCollisionStay.add(onContact);
     corpse.onUpdate = (dt) => {
+      burn(dt);
       if (state === "landed" && (landT -= dt) <= 0) {
         state = "done";
+        burn(0, true);
         steam.particles?.stop?.();
       } else if (state === "air" && corpse.y < -10) corpse.destroy();
     };
@@ -793,31 +801,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
       fx.cameraEvent("EnemyKillShake");
       const b = go.worldBox()!;
       const p = dirIdx === 0 ? { x: b.x0, y: o.y } : dirIdx === 2 ? { x: b.x1, y: o.y } : dirIdx === 1 ? { x: o.x, y: Math.max(b.y0, o.y) } : { x: o.x, y: Math.min(b.y1, o.y) };
-      fight.fx.play("Block", p.x, p.y, { rot: ([0, 90, 180, 270][dirIdx] * Math.PI) / 180 });
-    });
-  }
-
-  /** TinkEffect.OnTriggerEnter2D (tag "Nail Attack", 0.25 s repeat delay). */
-  function tinkEffect(go: GO) {
-    let next = 0;
-    go.triggerEvents = true;
-    go.onTriggerEnter.add((o) => {
-      if (o.tag !== "Nail Attack" || Time.time < next) return;
-      next = Time.time + 0.25;
-      const deg = (o.fsm("damages_enemy")?.vars.get("direction")?.value as number) ?? 0;
-      fx.cameraEvent("EnemyKillShake");
-      const b = go.worldBox()!;
-      const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, hw = (b.x1 - b.x0) / 2, hh = (b.y1 - b.y0) / 2;
-      let p: Vec2, rot = 0;
-      switch (cardinalDirection(deg)) {
-        case 0: fight.hero.recoilLeft(); p = { x: cx - hw, y: o.y }; break;
-        case 1: fight.hero.recoilDown(); p = { x: o.x, y: Math.max(cy - hh, o.y) }; rot = 90; break;
-        case 2: fight.hero.recoilRight(); p = { x: cx + hw, y: o.y }; rot = 180; break;
-        default: p = { x: o.x, y: Math.min(cy + hh, o.y) }; rot = 270;
-      }
-      // Block Hit v2: "Block" ×1.5 with its clank (pitch 0.85–1.15)
-      fight.fx.play("Block", p.x, p.y, { rot: (rot * Math.PI) / 180, sx: 1.5, sy: 1.5 });
-      audio?.play("sword_hit_reject", { pitch: 0.85 + Math.random() * 0.3, source: BLOCK_HIT, at: { x: p.x, y: p.y, z: 0 } });
+      fight.fx.block(p.x, p.y, [0, 90, 180, 270][dirIdx]);
     });
   }
 
@@ -834,13 +818,13 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
       case "Mace Head Bug": return maceHeadBug(pos, z);
       case "Block Hit":
         // Block Hit (resources): the "Block" clank flash at the spawn point, rotated
-        fight.fx.play("Block", pos.x, pos.y, { rot: (rot * Math.PI) / 180 });
+        fight.fx.block(pos.x, pos.y, rot, z);
         return null;
       case "Death Wave Infected R":
         fight.fx.wave(pos.x, pos.y);
         return null;
       case "Strike Nail R":
-        fight.fx.play("Sword", pos.x, pos.y, { rot: Math.random() * Math.PI * 2 });
+        fight.fx.strike(pos.x, pos.y, z);
         return null;
     }
     // particle prefabs (Dust Land Large R, Dust Hit Plume R, Corpse Steam Breath, Death Puff Boss → $Death Smoke…) and
@@ -864,16 +848,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     for (const n of ["Dust Trail", "Bits", "Dust Puff Med"]) fx.attach(child(n, b), "Falling Barrel", n, true);
     const splat = child("Splat", b);
     splat.activeSelf = false;
-    splat.sprite = sprite("splat_explode_effect0001");
-    // the Splat Animator plays once; its first frame is shown briefly
-    splat.onEnable = () => {
-      let t = 0;
-      splat.onUpdate = (dt) => {
-        t += dt;
-        splat.color = [1, 1, 1, Math.max(0, 1 - t / 0.3)];
-        if (t > 0.3) splat.setActive(false);
-      };
-    };
+    splatAnimation(splat, a.splat);
     w.addFsm(b, a.fsm["Falling Barrel__Fall Barrel Control"]);
     w.addFsm(b, a.fsm["Falling Barrel__damages_enemy"]);
     return b;
@@ -951,7 +926,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
    * "False Knight" library (default clip Mace Emerge), Rigidbody2D gravity 0 with frozen rotation, trigger box
    * (0.094, 0.086) 2.44×2.27, no HealthManager: its Mace Control FSM reacts to nail hits itself (ReceivedDamage →
    * knocked along the slash at 40 and rolls), otherwise it leaves at 5 u/s. AudioSource "crawler" (loop, pitch 1.15)
-   * plays while it crawls. enemy_dreamnail_reaction ("FK_MACE") waits for a dream nail.
+   * plays while it crawls. Its enemy_dreamnail_reaction FSM does what EnemyDreamnailReaction does (title FK_MACE).
    */
   function maceHeadBug(pos: Vec2, z: number) {
     const m = g.create("Mace Head Bug");
@@ -966,7 +941,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     m.audioPitch = 1.15;
     m.audioSpec = MACE_HEAD_BUG;
     w.addFsm(m, a.fsm["Mace Head Bug__Mace Control"]);
-    w.addFsm(m, a.fsm["Mace Head Bug__enemy_dreamnail_reaction"]);
+    m.dream = { title: "FK_MACE", amount: 1 };
     return m;
   }
 

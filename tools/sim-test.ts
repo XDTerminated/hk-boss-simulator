@@ -298,3 +298,4 @@ for (const [label, holdFrames] of [["full jump", 60], ["tap jump (1 frame)", 1],
 }
 
 console.log(results.join("\n"));
+process.exit(results.some((r) => r.startsWith("FAIL")) ? 1 : 0);

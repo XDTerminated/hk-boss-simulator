@@ -27,7 +27,7 @@ interface Layer {
   used: boolean;
 }
 
-const VIEW_FIELDS = 7;
+const VIEW_FIELDS = 8;
 
 export class StaticLayers {
   private layers: Layer[] = [];
@@ -50,10 +50,10 @@ export class StaticLayers {
   draw(view: View, list: readonly Drawable[], isStatic: ArrayLike<number | boolean>, count = list.length) {
     const k = this.viewKey;
     const vx = view.x + view.shakeX, vy = view.y + view.shakeY;
-    const same = k[0] === vx && k[1] === vy && k[2] === view.width && k[3] === view.height && k[4] === view.fovMult && k[5] === view.ox && k[6] === view.oy;
+    const same = k[0] === vx && k[1] === vy && k[2] === view.width && k[3] === view.height && k[4] === view.fovMult && k[5] === view.ox && k[6] === view.oy && k[7] === view.dist;
     this.stillFrames = same ? this.stillFrames + 1 : 0;
     if (!same) {
-      k[0] = vx; k[1] = vy; k[2] = view.width; k[3] = view.height; k[4] = view.fovMult; k[5] = view.ox; k[6] = view.oy;
+      k[0] = vx; k[1] = vy; k[2] = view.width; k[3] = view.height; k[4] = view.fovMult; k[5] = view.ox; k[6] = view.oy; k[7] = view.dist;
     }
     // only worth caching once the camera has settled for a couple of frames
     if (this.stillFrames < STILL_FRAMES) {

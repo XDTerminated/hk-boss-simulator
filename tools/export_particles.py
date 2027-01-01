@@ -37,13 +37,20 @@ SCENES = ["level40", "level46", "level48"]
 # (file, GameObject pathID): roots that are not found by following references
 EXTRA_ROOTS = [
     ("resources.assets", 3916),  # Knight (Hero Death children: Particle Wave, Shade Particles, Ash L/R …)
+    # charm effects spawned by the Knight's FSMs: Knight Spore Cloud, Knight Dung Trail, Knight Dung Cloud, Dung
+    # Explosion, Spell Fluke Dung (+ Lv1, Lv2), Knight Hatchling, Weaverling, Orbit Shield
+    *[("resources.assets", p) for p in (5567, 5568, 5569, 5661, 4019, 4022, 4020, 4832, 7722, 7743)],
+    # HUD: Health (low health and Fury particles), HP Up Particles (+ Hive, HiveB), Soul Orb (can heal, vessel drain)
+    *[("resources.assets", p) for p in (5652, 5625, 5626, 5627, 5361)],
+    ("resources.assets", 4381),  # SceneParticlesController "default_particles": the dust motes around the camera
 ]
 # FSM dumps whose GameObject references (CreateObject, SpawnObjectFromGlobalPool, FlingObjects…) are prefab roots
 FSM_DIRS = [os.path.join("..", "public", "extracted", "fsm"), os.path.join("..", "reference", "fsm")]
 # Rigidbody2D "particles" (GameObjects, not ParticleSystems) spawned by SpawnRandomObjects / FlingObjects*:
 # rigidbody, collider, sprite art and the small behaviours that drive them
 DEBRIS = ["Particle Rock Small", "Particle Rock Large", "Particle Rock Small Transient", "Particle Rock Tiny Transient",
-          "Particle Rock Tiny Transient Plain", "Spatter Orange", "Geo Small", "Geo Med", "Geo Large"]
+          "Particle Rock Tiny Transient Plain", "Spatter Orange", "Geo Small", "Geo Med", "Geo Large",
+          "Particle Rock Small Shrinker"]
 
 
 def r6(v):

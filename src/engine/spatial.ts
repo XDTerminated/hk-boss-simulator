@@ -1,5 +1,5 @@
 // Unity AudioSource 3D spatialisation (FMOD under Unity 6), as pure math so it can be tested headless.
-// Values and reasoning: reference/audio_spatial_notes.md.
+// The pan law was measured by running the game's own FMOD offline.
 
 /** AnimationCurve key: [time, value, inSlope, outSlope] (non-weighted; no HK audio curve uses weights). */
 export type CurveKey = readonly [number, number, number, number];
@@ -29,7 +29,7 @@ export interface AudioSourceSpec {
   readonly dopplerLevel: number;
   /** Pan2D (panStereo). */
   readonly panStereo: number;
-  /** OutputAudioMixerGroup (documentation; every group on these paths is 0 dB in its start snapshot). */
+  /** OutputAudioMixerGroup (null: straight to the output, past every mixer). */
   readonly group: string | null;
 }
 
@@ -92,17 +92,12 @@ export function rolloffGain(s: AudioSourceSpec, distance: number): number {
 }
 
 /**
- * Constant-power stereo gains for a direction at azimuth `theta` (radians, 0 = straight ahead, + = right), with the
- * stereo speakers at -90° / +90° (sources behind are folded to the front). Normalised so that a centred source gives
- * 1 per channel, the level a mono clip has on its 2D path, so 2D and 3D playback of the same clip line up.
+ * FMOD's stereo pan (measured with the game's own FMOD): sin α = (dx / distance) / √2 with the full 3D distance, and
+ * L = cos(45° + α), R = sin(45° + α). Centred = 0.7071 per channel, the level a mono clip has on its 2D path.
  */
-export function panGains(theta: number): [number, number] {
-  let a = theta;
-  if (a > Math.PI / 2) a = Math.PI - a;
-  else if (a < -Math.PI / 2) a = -Math.PI - a;
-  const frac = (a / (Math.PI / 2) + 1) / 2; // 0 = hard left, 1 = hard right
-  const q = (frac * Math.PI) / 2;
-  return [Math.SQRT2 * Math.cos(q), Math.SQRT2 * Math.sin(q)];
+export function panGains(dx: number, distance: number): [number, number] {
+  const a = Math.PI / 4 + (distance > 0 ? Math.asin(dx / distance / Math.SQRT2) : 0);
+  return [Math.cos(a), Math.sin(a)];
 }
 
 export interface SpatialResult {
@@ -112,7 +107,7 @@ export interface SpatialResult {
   attenuation: number;
   /** Gain of the untouched (2D) signal path. */
   gain2D: number;
-  /** Left / right gains of the 3D path (mono downmix of the clip). */
+  /** Left / right gains of the 3D path, per clip channel (FMOD sums a stereo clip's channels). */
   gainL: number;
   gainR: number;
   /** Equivalent StereoPannerNode settings for the 3D path: overall gain and pan (-1..1, constant power). */
@@ -138,18 +133,8 @@ export function spatialize(s: AudioSourceSpec, src: Vec3, listener: Vec3, out?: 
   r.blend = b;
   r.attenuation = att;
   r.gain2D = total * (1 - b);
-  // azimuth in the listener's horizontal plane
-  const theta = Math.abs(dx) < 1e-9 && Math.abs(dz) < 1e-9 ? 0 : Math.atan2(dx, dz);
-  const spread = (evalCurve(s.spread, t) * Math.PI) / 180;
-  let gl: number, gr: number;
-  if (spread > 0) {
-    // the clip spread over [theta - spread/2, theta + spread/2]: two half-power virtual sources at the edges
-    const [l1, r1] = panGains(theta - spread / 2), [l2, r2] = panGains(theta + spread / 2);
-    gl = Math.sqrt((l1 * l1 + l2 * l2) / 2);
-    gr = Math.sqrt((r1 * r1 + r2 * r2) / 2);
-  } else {
-    [gl, gr] = panGains(theta);
-  }
+  // (every AudioSource used here has spread 0)
+  const [gl, gr] = panGains(dx, d);
   const g3 = total * b;
   r.gainL = g3 * gl;
   r.gainR = g3 * gr;

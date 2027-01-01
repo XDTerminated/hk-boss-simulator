@@ -30,6 +30,7 @@ export const CHARMS = {
   soulEater: 21,
   unbreakableHeart: 23,
   unbreakableStrength: 25,
+  nailmastersGlory: 26,
   jonisBlessing: 27,
   spellTwister: 33,
   deepFocus: 34,

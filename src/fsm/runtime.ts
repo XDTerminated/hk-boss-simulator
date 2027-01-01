@@ -362,6 +362,7 @@ export class Fsm {
       if (d.timer <= 0 && !d.sent) {
         d.sent = true;
         this.eventTo(d.target, d.event);
+        this.updateStateChanges();
       }
     }
     this.delayed = this.delayed.filter((d) => !d.sent);

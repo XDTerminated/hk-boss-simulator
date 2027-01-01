@@ -92,12 +92,13 @@ void main() {
   o = vec4(c, 1.0);
 }`;
 
+// (the shader's own offsets are not symmetric: +1.3846, +3.2308, −0.6154, −2.7692)
 const FS_LIGHT_BLUR = FS_HEAD + `
 uniform sampler2D src; uniform vec2 dir; uniform float mult;
 void main() {
   vec4 s = texture(src, uv) * 0.2270270270
-         + (texture(src, uv + dir * 1.3846153846) + texture(src, uv - dir * 1.3846153846)) * 0.3162162162
-         + (texture(src, uv + dir * 3.2307692308) + texture(src, uv - dir * 3.2307692308)) * 0.0702702703;
+         + (texture(src, uv + dir * 1.3846153846) + texture(src, uv - dir * 0.6153846154)) * 0.3162162162
+         + (texture(src, uv + dir * 3.2307692308) + texture(src, uv - dir * 2.7692307692)) * 0.0702702703;
   if (mult > 0.0) s.rgb = floor(clamp(s.rgb, 0.0, 1.0) * 255.0 + 0.5) / 255.0 * mult;
   o = vec4(s.rgb, 1.0);
 }`;

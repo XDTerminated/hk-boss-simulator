@@ -12,7 +12,9 @@ class Dummy implements Enemy {
   health: HealthManager;
   private hurt: Collider;
   private dmg: Collider[] = [];
-  private flash = new SpriteFlash();
+  readonly flash = new SpriteFlash();
+  readonly parent = null;
+  readonly dream = { title: "GENERIC", amount: 8 };
 
   constructor(fight: Fight, readonly name: string, b: Box, damaging = false) {
     this.hurt = { name, box: b, layer: Layer.ENEMIES, isTrigger: true, owner: this };
@@ -35,6 +37,10 @@ class Dummy implements Enemy {
     return { x: (this.hurt.box.x0 + this.hurt.box.x1) / 2, y: (this.hurt.box.y0 + this.hurt.box.y1) / 2 };
   }
   hurtColliders() { return [this.hurt]; }
+  get x() { return this.position().x; }
+  get y() { return this.position().y; }
+  node() { return this; }
+  sendEvent() {}
   damageColliders() { return this.dmg; }
   update(dt: number) {
     this.health.update();

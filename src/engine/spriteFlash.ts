@@ -16,6 +16,10 @@ const PRESETS: Record<string, Preset> = {
   flashFocusHeal: [1, 1, 1, 0.85, 0.01, 0.01, 0.35],
   flashFocusGet: [1, 1, 1, 0.5, 0.01, 0.01, 0.35],
   flashHealBlue: [0, 0.584, 1, 0.75, 0.01, 0.01, 0.5],
+  flashShadowRecharge: [0, 0, 0, 0.75, 0.01, 0.01, 0.35],
+  flashDreamImpact: [1, 1, 1, 0.9, 0.01, 0.25, 0.75],
+  FlashingSuperDash: [1, 1, 1, 0.7, 0.1, 0.01, 0.1, true],
+  FlashingFury: [0.71, 0.18, 0.18, 0.75, 0.25, 0.01, 0.25, true],
   flashInfectedLoop: [1, 0.31, 0, 0.9, 0.2, 0.01, 0.2, true],
 };
 

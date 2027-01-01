@@ -19,7 +19,16 @@ export class View {
   /** ForceCameraAspect heightMult: vertical FOV = 24° × fovMult for aspects between 1.6 and 16:9. */
   fovMult = 1;
 
+  /** Camera distance to z = 0 (the focus zoom moves it closer). */
+  dist = CAM_DIST;
+
   constructor(public ctx: CanvasRenderingContext2D) {}
+
+  /** Pixels per unit at depth z; 0 behind the near clip plane (0.3). */
+  scaleAt(z: number) {
+    const d = this.dist + z;
+    return d > 0.3 ? this.ppu * (CAM_DIST / d) : 0;
+  }
 
   /** World units visible vertically at z = 0. */
   get viewHeight() {
@@ -42,7 +51,7 @@ export class View {
 
   /** Set the canvas transform so world units at depth z draw correctly (+y up). */
   setDepth(z: number) {
-    const s = this.ppu * (CAM_DIST / (CAM_DIST + z));
+    const s = this.scaleAt(z);
     const cx = this.x + this.shakeX, cy = this.y + this.shakeY;
     this.ctx.setTransform(s, 0, 0, -s, this.ox + this.width / 2 - cx * s, this.oy + this.height / 2 + cy * s);
   }
@@ -53,9 +62,10 @@ export class View {
 
   /** Visible world rect at depth z (for culling). */
   visibleRect(z: number) {
-    const k = (CAM_DIST + z) / CAM_DIST;
+    const k = (this.dist + z) / CAM_DIST;
     const hw = (this.viewWidth / 2) * k, hh = (this.viewHeight / 2) * k;
-    return { x0: this.x - hw, x1: this.x + hw, y0: this.y - hh, y1: this.y + hh };
+    const x = this.x + this.shakeX, y = this.y + this.shakeY;
+    return { x0: x - hw, x1: x + hw, y0: y - hh, y1: y + hh };
   }
 }
 

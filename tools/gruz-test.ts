@@ -58,13 +58,27 @@ step(30);
 fight.hero.body.x = fight.hero.body.prevX = 95;
 fight.hero.body.y = fight.hero.body.prevY = 15.4;
 step(30);
+const sleepBox = (() => { const b = gruz()!.worldBox()!; return `${(b.x1 - b.x0).toFixed(2)}x${(b.y1 - b.y0).toFixed(2)}`; })();
 const sleepState = st("Giant Fly", "Big Fly Control");
 // strike her (facing right, she sleeps at x≈99.9)
 step(2, ["attack"]);
 step(30);
 const awake = st("Giant Fly", "Big Fly Control");
 const hp0 = gruz()!.health!.hp;
-step(60 * 12);
+const seen = (s: string) => log.some((l) => l.endsWith(`-> ${s}`));
+// her attacks are picked at random: watch until every one has been seen
+const attacks = ["Charge Antic", "Charge", "Slam Up", "Slam Down"].filter((s) => (gruz()!.fsm("Big Fly Control")!.data.states).some((x) => x.name === s));
+const size = () => { const b = gruz()!.worldBox()!; return [b.x1 - b.x0, b.y1 - b.y0].map((v) => +v.toFixed(2)); };
+const boxes = new Set<string>();
+let yMin = Infinity, yMax = -Infinity;
+for (let i = 0; i < 90 * 60 && (i < 60 * 12 || !attacks.every(seen)); i++) {
+  fight.hero.playerData.health = fight.hero.playerData.maxHealth; // the Knight just stands there
+  step(1);
+  boxes.add(size().join("x"));
+  if (/^Slam (Up|Down)$/.test(st("Giant Fly", "Big Fly Control") ?? "")) { yMin = Math.min(yMin, gruz()!.y); yMax = Math.max(yMax, gruz()!.y); }
+}
+console.log(`boxes ${[...boxes].join(" ")} | slam y ${yMin.toFixed(3)}–${yMax.toFixed(3)}`);
+// her collider follows the sprite: lying flat asleep, upright in flight; the slams bounce between the floor and the roof
 const gates = ["Battle Gate", "Battle Gate 1"].map((n) => `${n}: collider ${g.findByName(n)?.terrainCollider?.enabled}`);
 // finish her off
 const hm = gruz()!.health!;
@@ -79,6 +93,20 @@ for (let i = 0; i < 60 * 20 && st("Corpse Big Fly Burster", "burster") !== "Spaw
 step(60 * 2);
 const flies = g.objects.filter((o) => /^Fly( \d)?$/.test(o.name));
 const flyInfo = flies.map((f) => `${f.name}@(${f.x.toFixed(1)},${f.y.toFixed(1)}) ${f.fsm("Bouncer Control")?.stateName}`);
+// Baldur Shell: a hit blocked while focusing pushes nearby enemies with a Recoil component away (Blocker Shield/Pusher)
+const fly = flies[0], pushHp = fight.hero.playerData.health;
+fight.hero.playerData.charms.add(5);
+fight.hero.playerData.blockerHits = 4;
+fight.hero.cState.focusing = true;
+fight.hero.parryInvulnTimer = 0;
+fight.hero.cState.invulnerable = fight.hero.cState.recoiling = false;
+fly.setPosition(fight.hero.body.x + 1, fight.hero.body.y);
+fight.hero.TakeDamage(null, 1, 1, 1);
+const pushT0 = fight.hero.playerData.blockerHits;
+let pushed = false;
+for (let i = 0; i < 30 && !pushed; i++) { step(1); pushed = fly.recoil!.state !== 0 && fly.recoil!.dir === 0 && fly.recoil!.speed === 30; }
+const blockedFree = fight.hero.playerData.health === pushHp && pushT0 === 3;
+fight.hero.cState.focusing = false;
 for (const f of flies) {
   while (f.health && !f.health.isDead) {
     f.health.Hit({ source: { x: f.x - 1, y: f.y }, attackType: AttackTypes.Nail, circleDirection: false, damageDealt: 13, direction: 0, ignoreInvulnerable: false, magnitudeMultiplier: 1, multiplier: 1 });
@@ -96,4 +124,18 @@ console.log("flies after burst:", flyInfo.join(" | "));
 console.log("battle enemies left:", g.findByName("Battle Scene")?.fsm("Battle Control")?.vars.get("Battle Enemies")?.value);
 console.log("gates after:", ["Battle Gate", "Battle Gate 1"].map((n) => `${n}: ${g.findByName(n)?.fsm("BG Control")?.stateName}`).join(", "));
 console.log("outcome:", outcome || "(none)", "| hero hp:", fight.hero.playerData.health);
-process.exit(0);
+const left = g.findByName("Battle Scene")?.fsm("Battle Control")?.vars.get("Battle Enemies")?.value;
+const checks: [string, boolean][] = [
+  ["asleep until struck, then awake", sleepState === "Sleep" && awake !== "Sleep"],
+  ["first strike damages her", hp0 < 90],
+  ["charges and slams up and down", attacks.length >= 3 && attacks.every(seen)],
+  ["her collider follows the sprite", boxes.size >= 3 && !(boxes.size === 1 && boxes.has(sleepBox))],
+  ["slams travel between floor and roof (pivot 15.15–23.70)", yMin > 15.1 && yMin < 15.4 && yMax > 23.65 && yMax < 23.75],
+  ["gates shut during the fight", gates.every((s) => s.endsWith("true"))],
+  ["corpse bursts into 7 flies", seen("Burst") && flies.length === 7],
+  ["Baldur Shell block costs no mask and pushes the enemy away", blockedFree && pushed],
+  ["no enemies left, gates open, victory", left === 0 && outcome === "victory"],
+];
+console.log("");
+for (const [n, ok] of checks) console.log(`${ok ? "PASS" : "FAIL"}  ${n}`);
+process.exit(checks.every(([, ok]) => ok) ? 0 : 1);

@@ -10,7 +10,7 @@
 //    gradients, random color) with separate color/alpha keys and blend/fixed modes
 //  - emission: rate over time (curve over the system's normalized time), rate over distance, bursts (count curve,
 //    cycles, interval, probability); emission spread across the frame with the emitter's interpolated position
-//  - shapes: sphere, hemisphere, cone (base), box, circle (arc), single-sided edge, rectangle (+ shape position /
+//  - shapes: sphere, hemisphere, cone (base), box, circle (arc), single-sided edge, rectangle, the built-in Plane mesh (+ shape position /
 //    rotation / scale, random direction, spherical direction, random position, align to direction)
 //  - velocity over lifetime (local/world), force over lifetime (local/world, per-particle random), limit velocity
 //    (magnitude curve + dampen), size over lifetime, rotation over lifetime, rotation by speed, color over lifetime,
@@ -231,7 +231,10 @@ class Gradient {
 }
 
 /** ParticleSystem.MinMaxGradient. */
-class MMG {
+export class MMG {
+  static solid(rgb: readonly number[]) {
+    return new MMG({ m: 0, c1: [rgb[0], rgb[1], rgb[2], 1] } as MMGData);
+  }
   readonly mode: number;
   private readonly c0: number[];
   private readonly c1: number[];
@@ -1172,6 +1175,15 @@ export class PSInstance {
         sd[0] = 0; sd[1] = 1; sd[2] = 0;
         break;
       }
+      case 6: { // mesh, placement "edge": only Unity's built-in Plane (10 × 10 in XZ, 10 × 10 quads, normal +y) is used
+        const tri = rnd() < 0.5, e = Math.floor(rnd() * 3), t = rnd();
+        // the triangle (0,0) (1,0) (0,1) of a quad, or its other half
+        const u = e === 0 ? t : e === 1 ? 0 : t, w = e === 0 ? 0 : e === 1 ? t : 1 - t;
+        sp[0] = Math.floor(rnd() * 10) + (tri ? u : 1 - u) - 5;
+        sp[2] = Math.floor(rnd() * 10) + (tri ? w : 1 - w) - 5;
+        sd[0] = 0; sd[1] = 1; sd[2] = 0;
+        break;
+      }
       case 18: { // rectangle
         sp[0] = rnd() - 0.5;
         sp[1] = rnd() - 0.5;
@@ -1583,8 +1595,8 @@ export class PSInstance {
         y = this.ty + W[3] * lx + W[4] * ly + W[5] * lz;
         z = this.tz + W[6] * lx + W[7] * ly + W[8] * lz;
       }
-      const dz = CAM_DIST + z;
-      if (dz <= 0.1) continue;
+      const dz = v.dist + z;
+      if (dz <= 0.3) continue;
       const k = (CAM_DIST / dz) * ppu;
       const X = hx + (x - cx) * k, Y = hy - (y - cy) * k;
       const t = this.age[i] / this.life[i];

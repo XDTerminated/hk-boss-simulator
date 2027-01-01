@@ -73,12 +73,30 @@ export class KnightFx {
       this.light = null;
     }
     try {
+      const hud = await (await fetch("/extracted/ui/hud/hud.json")).json();
+      const wm = hud.sprites.statics.white_light as SpriteMeta;
+      this.white = { img: await loadImage(`/extracted/ui/hud/${wm.file}`), meta: wm };
+    } catch {
+      this.white = null;
+    }
+    try {
       const menu = await (await fetch("/extracted/ui/menu/anims.json")).json();
       const vm = menu.singles.vignette_large as SpriteMeta;
       this.vignette = { img: await loadImage(`/extracted/ui/menu/${vm.file}`), meta: vm };
     } catch {
       this.vignette = null;
     }
+  }
+
+  /**
+   * Knight/Effects/White Flash NA: white_light ×10 on "Over"; its FSM eases _Color's alpha 0.603 → 0 over 1 s
+   * (linear), then switches it off. The SpriteRenderer's own alpha is 0.5176.
+   */
+  private white: { img: HTMLImageElement; meta: SpriteMeta } | null = null;
+  private whiteT = 1;
+
+  nailArtFlash() {
+    if (this.whiteT >= 1) this.whiteT = 0; // SetActive(true) while still active does nothing
   }
 
   damage() {
@@ -94,12 +112,26 @@ export class KnightFx {
   update(dt: number) {
     this.lightScale.update(dt);
     this.vigScale.update(dt);
+    if (this.whiteT < 1) this.whiteT += dt;
   }
 
   /** hx/hy: Knight transform (interpolated); flip: Knight localScale.x sign. */
   drawables(hx: number, hy: number, flip: number): Drawable[] {
     const out: Drawable[] = [];
-    const L = this.light, V = this.vignette;
+    const L = this.light, V = this.vignette, W = this.white;
+    if (W && this.whiteT < 1) {
+      const z = 0.004 + 0.01, a = 0.5176 * 0.603 * (1 - this.whiteT);
+      out.push({
+        sortLayer: this.overLayer, order: 0, z,
+        draw: (v: View) => {
+          v.setDepth(z);
+          v.ctx.save();
+          v.ctx.globalAlpha = a;
+          drawSprite(v.ctx, W.img, W.meta, hx, hy, 10 * flip, 10);
+          v.ctx.restore();
+        },
+      });
+    }
     if (L) {
       const z = 0.004 + 0.0312;
       out.push({

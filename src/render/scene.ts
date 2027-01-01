@@ -6,7 +6,7 @@ import { CAM_DIST, type Drawable, type View } from "./view";
 interface SceneFrame { s: number; x: number; y: number; w: number; h: number; ox: number; oy: number; ppu: number; n: string }
 interface SceneSprite {
   f: number; x: number; y: number; z: number; m: number[]; color: number[];
-  sortingLayer: number; order: number; material?: string; path: string; animated?: boolean; boss?: boolean; tiles?: boolean;
+  sortingLayer: number; order: number; material?: number; path: string; animated?: boolean; boss?: boolean; tiles?: boolean;
 }
 interface SceneMaterial { name: string; shader: string; colors?: Record<string, number[]> }
 interface SceneCollider {
@@ -142,12 +142,11 @@ export class Scene {
 
   private buildSprites(opts: SceneOptions) {
     const layerOrder = new Map(this.data.sortingLayers.map((l, i) => [l.index ?? i, i]));
-    const mats = new Map(this.data.materials.map((m) => [m.name, m]));
     for (const s of this.data.sprites) {
       if (s.boss || opts.skipSprite?.(s.path)) continue;
       const fr = this.data.frames[s.f];
       if (!fr) continue;
-      const mat = s.material ? mats.get(s.material) : undefined;
+      const mat = s.material != null ? this.data.materials[s.material] : undefined;
       const shader = mat?.shader ?? "";
       const blend: GlobalCompositeOperation =
         shader.includes("LinearDodge") || shader.includes("Additive") ? "lighter" : shader.includes("Screen") ? "screen" : "source-over";
@@ -177,7 +176,6 @@ export class Scene {
       const pe = ma * fr.ox + mc2 * fr.oy + me, pf = mb * fr.ox + md * fr.oy + mf;
       const alpha = color[3];
       const z = s.z;
-      const k = (CAM_DIST + z) / CAM_DIST;
       const tiles = !!s.tiles;
       this.drawables.push({
         sortLayer: layerOrder.get(s.sortingLayer) ?? 0,
@@ -185,12 +183,14 @@ export class Scene {
         z,
         draw: (v: View) => {
           // cull against the visible rect at this depth (View.visibleRect, inlined)
-          const hw = (v.viewWidth / 2) * k, hh = (v.viewHeight / 2) * k;
-          if (bx1 < v.x - hw || bx0 > v.x + hw || by1 < v.y - hh || by0 > v.y + hh) return;
+          const k = (v.dist + z) / CAM_DIST;
+          if (k <= 0.3 / CAM_DIST) return; // behind the near clip plane
+          const hw = (v.viewWidth / 2) * k, hh = (v.viewHeight / 2) * k, vx = v.x + v.shakeX, vy = v.y + v.shakeY;
+          if (bx1 < vx - hw || bx0 > vx + hw || by1 < vy - hh || by0 > vy + hh) return;
           const ctx = v.ctx;
           // View.setDepth(z) · P in one setTransform
           const sc = v.ppu / k;
-          const tx = v.ox + v.width / 2 - (v.x + v.shakeX) * sc, ty = v.oy + v.height / 2 + (v.y + v.shakeY) * sc;
+          const tx = v.ox + v.width / 2 - vx * sc, ty = v.oy + v.height / 2 + vy * sc;
           ctx.setTransform(sc * pa, -sc * pb, sc * pc, -sc * pd, sc * pe + tx, -sc * pf + ty);
           if (alpha !== 1) ctx.globalAlpha = alpha;
           if (blend !== "source-over") ctx.globalCompositeOperation = blend;

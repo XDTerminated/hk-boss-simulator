@@ -5,3 +5,7 @@ __pycache__/
 # Extracted game data — Team Cherry's copyrighted assets, generated locally from your own install.
 public/extracted/
 reference/
+
+# Local toolchain (tools/setup.sh)
+.tools/
+.venv/

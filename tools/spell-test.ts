@@ -47,6 +47,21 @@ const dummy = (f: Fight, name: string) => f.enemies.find((e) => e.name === name)
   run(30);
   check("control returns after focus", !h.controlReqlinquished, `state=${h.spells!.state}`);
 }
+// the camera moves 3 units closer while he focuses, and back in 0.2 s; a hit snaps it back
+{
+  const { run, h, pd } = setup();
+  pd.MPCharge = 99; pd.health = 3;
+  let max = 0, n = 0;
+  while (pd.health === 3 && n++ < 200) { run(1, ["cast"]); max = Math.max(max, h.spells!.zoom); }
+  run(40);
+  const back = h.spells!.zoom;
+  pd.MPCharge = 99;
+  run(1, ["cast"]); run(40, ["cast"]);
+  const mid = h.spells!.zoom;
+  h.TakeDamage(null, 1, 1, 1);
+  run(1);
+  check("focus zoom", max > 0.8 && max <= 3 && back === 0 && mid > 0.1 && h.spells!.zoom === 0, `max ${max.toFixed(2)}, after ${back}, before the hit ${mid.toFixed(2)}, after it ${h.spells!.zoom}`);
+}
 // focus early release refunds MP
 {
   const { run, pd } = setup();
@@ -90,9 +105,27 @@ const dummy = (f: Fight, name: string) => f.enemies.find((e) => e.name === name)
   const d = dummy(f, "pogo 1");
   const hp0 = d.health!.hp;
   run(1, ["up", "cast"]); run(1, ["up"]); run(70);
-  // 13 per hit; hit count is bounded by the 0.4s hit-box window and HealthManager's 0.2s evasion
+  // 13 per hit at 0, 0.2 and 0.4 s (HealthManager's 0.2 s evasion) of the 0.45 s the hitboxes are live
   const dmg = hp0 - d.health!.hp;
-  check("howling wraiths multi-hit (13 each)", dmg % 13 === 0 && dmg >= 26, `dmg=${dmg} (${dmg / 13} hits)`);
+  check("howling wraiths multi-hit (13 each)", dmg === 39, `dmg=${dmg} (${dmg / 13} hits)`);
+}
+// Descending Dark's slam: Hit L deals 35, Hit R 30 (each side has its own "Set Damage"); 50 on both with Shaman Stone
+for (const [charms, left, right] of [[[], 35, 30], [[19], 50, 50]] as [number[], number, number][]) {
+  const { run, h, pd } = setup(2, charms);
+  pd.MPCharge = 99;
+  run(1, ["down", "cast"]); run(1, ["down"]);
+  const seen: Record<number, number> = {};
+  for (let i = 0; i < 120; i++) { run(1); if (h.spells!.state === "Quake Land") for (const e of h.spells!.hits()) seen[e.direction] = e.damage; }
+  check(`descending dark slam ${charms.length ? "(shaman) " : ""}L ${left} / R ${right}`, seen[180] === left && seen[0] === right, JSON.stringify(seen));
+}
+// the hurtbox only changes size when the Knight is hit (or as a slug), not after a normal focus
+{
+  const { run, h, pd } = setup();
+  pd.MPCharge = 99; pd.health = 3;
+  const size = () => { const b = h.heroBoxBounds(); return (b.y1 - b.y0).toFixed(4); };
+  const before = size();
+  run(100, ["cast"]); run(60);
+  check("focus leaves the hurtbox alone", pd.health > 3 && size() === before, `${before} → ${size()}`);
 }
 // soul vessels refill the orb 1 s after soul is spent (HUD "Vessel Drain" FSM, 1 MP per frame)
 {
@@ -142,4 +175,4 @@ const dummy = (f: Fight, name: string) => f.enemies.find((e) => e.name === name)
   check("shade soul speed 45", vx === 45, `vx=${vx} spawn dx=${(x0 - h.body.x).toFixed(2)}`);
 }
 console.log(results.join("\n"));
-process.exit(0);
+process.exit(results.some((r) => r.startsWith("FAIL")) ? 1 : 0);

@@ -8,10 +8,11 @@ export class PlayerData {
   hasWalljump = true;
   hasDoubleJump = true;
   hasSuperDash = false;
+  hasDreamNail = false;
   hasNailArt = false;
   hasCyclone = false;
-  hasDashSlash = false; // "Great Slash" in-game is hasUpwardSlash/hasDashSlash naming swap; see nail arts
-  hasUpwardSlash = false;
+  hasDashSlash = false; // Great Slash (sic: the game's field names are swapped)
+  hasUpwardSlash = false; // Dash Slash
 
   // spells: 0 = none, 1 = base, 2 = upgraded
   fireballLevel = 1;
@@ -27,6 +28,8 @@ export class PlayerData {
   damagedBlue = false;
   prevHealth = 5;
   blockerHits = 4;
+  /** Geo picked up in this fight (every fight starts from 0). */
+  geo = 0;
   MPCharge = 0;
   maxMP = 99;
   MPReserve = 0;
@@ -58,6 +61,7 @@ export class PlayerData {
     this.hasWalljump = l.abilities.mantisClaw;
     this.hasDoubleJump = l.abilities.monarchWings;
     this.hasSuperDash = l.abilities.crystalHeart;
+    this.hasDreamNail = l.abilities.dreamNail;
     this.hasCyclone = l.nailArts.cyclone;
     this.hasDashSlash = l.nailArts.greatSlash;
     this.hasUpwardSlash = l.nailArts.dashSlash;
@@ -85,6 +89,7 @@ export class PlayerData {
       this.joniHealthBlue = 0;
     }
     this.MaxHealth();
+    this.geo = 0;
     this.MPCharge = 0;
     this.MPReserve = 0;
     this.maxMP = this.soulLimited ? 66 : 99;

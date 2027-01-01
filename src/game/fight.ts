@@ -2,7 +2,7 @@
 //   [FixedUpdate -> physics -> collision/trigger callbacks] x N (50 Hz accumulator, scaled time)
 //   input -> Update -> coroutines -> LateUpdate (animators) -> render
 import type { AudioPos, AudioSystem } from "../engine/audio";
-import { AUDIO_PLAYER_ACTOR, heroDeathSoundSource, heroSoundSource, KNIGHT_Z, LISTENER_Z } from "../engine/audioSources";
+import { AUDIO_PLAYER_ACTOR, AUDIO_PLAYER_UI, heroDeathSoundSource, heroSoundSource, KNIGHT_Z, LISTENER_Z } from "../engine/audioSources";
 import type { AudioSourceSpec } from "../engine/spatial";
 import { type Coroutine, CoroutineRunner, waitSeconds } from "../engine/coroutine";
 import type { Input } from "../engine/input";
@@ -13,17 +13,26 @@ import { roundToInt } from "../enemy/healthManager";
 import { AttackTypes, type HealthManager, type HitInstance } from "../enemy/healthManager";
 import { HC, KNIGHT_BODY } from "../hero/constants";
 import { HERO_SOUNDS, HeroController, type HeroEvent } from "../hero/heroController";
+import { type CharmArt, NO_CHARM_ART } from "../hero/charmAssets";
+import type { SoundHandle, SoundOptions, Target, TargetNode } from "../hero/charmHost";
+import { CharmEffects } from "../hero/charms";
+import { DreamNail } from "../hero/dreamNail";
+import { SuperDash } from "../hero/superDash";
+import { KnightMoveFx } from "../hero/moveFx";
 import type { NailSlash } from "../hero/nailSlash";
-import { SpellControl } from "../hero/spells";
+import { SpellControl, type SpellHitEvent } from "../hero/spells";
 import { HEADLESS } from "../engine/assets";
 import { GameCamera, type HeroCamState } from "../render/camera";
 import { ScreenFader } from "../render/fade";
 import { FxLayer } from "../render/fx";
+import type { Effects } from "../render/effects";
 import { KnightFx } from "../render/knightFx";
+import { PrefabFx } from "../render/prefabFx";
 import { FramePipeline, type Viewport } from "../render/pipeline";
 import type { LookCarrier, SceneLook } from "../render/sceneLook";
 import { StaticLayers } from "../render/staticLayers";
-import { type Drawable, mergeDrawablesInto, sortDrawables, View } from "../render/view";
+import { CAM_DIST, type Drawable, mergeDrawablesInto, sortDrawables, View } from "../render/view";
+import { CameraShake } from "./cameraShake";
 import { HeroDeath, preloadHeroDeath } from "./heroDeath";
 import type { Loadout } from "./loadout";
 
@@ -34,6 +43,8 @@ export interface Enemy {
   /** Spell / generic damage routing without a per-swing limit. */
   damageTarget?(c: Collider, hit: Omit<HitInstance, "source"> & { source: Vec2 }): void;
   clearSlash?(s: NailSlash): void;
+  /** The GameObject of one of its hurt colliders, for damage that doesn't go through Hit(). */
+  node?(c: Collider): TargetNode | null;
   /** Called after every body (including the Knight) has stepped this FixedUpdate. */
   afterPhysics?(): void;
   isBoss?: boolean;
@@ -41,6 +52,8 @@ export interface Enemy {
   hurtColliders(): Collider[];
   /** Colliders that damage the hero. */
   damageColliders(): Collider[];
+  /** Colliders on layers 12, 17 and 22 the Dreamshield meets, harmful to the Knight or not (default: damageColliders). */
+  shieldColliders?(): Collider[];
   health: HealthManager | null;
   position(): Vec2;
   /** Removed from the fight when false. */
@@ -115,6 +128,11 @@ export class Fight {
   readonly fx: FxLayer;
   /** CameraTarget + CameraController port (advanced in Update/LateUpdate with scaled time). */
   readonly camera: GameCamera;
+  /** Effect prefabs (jump dust, dash bursts, hit flashes, spell impacts…). */
+  readonly prefabFx: PrefabFx;
+  readonly moveFx: KnightMoveFx;
+  /** The boss's effect spawner (debris, blood), once the arena has made it. */
+  effects: Effects | null = null;
   /** Knight/HeroLight + Knight/Vignette. */
   readonly knightFx = new KnightFx();
   /** Knight/Hero Death, active once the Knight dies (HeroController.Die → heroDeathPrefab.SetActive(true)). */
@@ -130,7 +148,8 @@ export class Fight {
   private acc = 0;
   private stepFrames = 0;
   private timeSlowedCount = 0;
-  private shake = { t: 0, mag: 0 };
+  /** CameraParent "CameraShake" FSM. */
+  readonly shake = new CameraShake();
   private slashHits = new Map<NailSlash, Set<Collider>>();
   private trace: { x: number; y: number; kind: string }[] = [];
   private fps = 60;
@@ -145,6 +164,7 @@ export class Fight {
     readonly loadout: Loadout,
     spellLib: SpriteLibrary | null = null,
     hitFx: FxLayer | null = null,
+    readonly charmArt: CharmArt = NO_CHARM_ART,
   ) {
     this.fx = hitFx ?? new FxLayer(null);
     this.outCtx = ctx;
@@ -159,13 +179,28 @@ export class Fight {
         co: this.co,
         freezeMoment: (d, w, u, t) => this.FreezeMoment(d, w, u, t),
         sfx: (name, volume) => this.heroSfx(name, volume),
+        sfxAt: (name, at) => this.audio?.play(name, { source: AUDIO_PLAYER_ACTOR, at }) ?? null,
         loop: (name, playing) => this.loop(name, playing),
         emit: (e, data) => this.heroEvent(e, data),
       },
       lib,
     );
     this.hero.playerData.applyLoadout(loadout);
+    this.hero.drawn = () => this.knightXf();
+    this.prefabFx = this.hero.fx = new PrefabFx(charmArt.fx, charmArt.particles, this.world);
+    this.moveFx = new KnightMoveFx(this.hero, this.prefabFx, this.hero.drawn, this.fx, () => this.effects);
     if (spellLib) this.hero.spells = new SpellControl(this.hero, spellLib);
+    this.hero.nailArts.spellLib = spellLib;
+    this.hero.charms = new CharmEffects(this.hero, {
+      world: this.world,
+      fx: this.fx,
+      targets: () => this.targets(),
+      projectiles: () => this.enemies.flatMap((e) => e.shieldColliders?.() ?? e.damageColliders()).filter((c) => c.enabled !== false && (c.layer === Layer.PROJECTILES || c.layer === Layer.ENEMY_ATTACK || c.layer === Layer.HERO_ATTACK)),
+      sound: (name, o = {}) => this.charmSound(name, o),
+      shake: (event) => this.shake.event(event),
+    }, charmArt);
+    this.hero.superDash = new SuperDash(this.hero, lib, this.hero.charms, spellLib);
+    this.hero.dreamNail = new DreamNail(this.hero, this.hero.charms, spellLib);
     const s = arena.spawn;
     this.hero.spawn(s.x, s.groundY, s.faceRight);
     this.look = (arena.cameraTarget as LookCarrier | undefined)?.sceneLook;
@@ -175,7 +210,7 @@ export class Fight {
     this.view.y = this.camera.y;
     this.updateListener(0);
     if (this.look?.heroLightColor) this.knightFx.lightColor = this.look.heroLightColor;
-    if (this.look?.overLayer !== undefined) this.knightFx.overLayer = this.look.overLayer;
+    if (this.look?.overLayer !== undefined) this.knightFx.overLayer = this.prefabFx.overLayer = this.fx.overLayer = this.look.overLayer;
     void this.knightFx.load();
     void preloadHeroDeath();
     arena.start(this);
@@ -189,6 +224,30 @@ export class Fight {
     this.audio?.play(name, { volume, pitch, at, source: at ? source : undefined });
   }
 
+  /** Loops of charm objects also have to go quiet when the fight pauses or ends. */
+  private charmSound(name: string, o: SoundOptions): SoundHandle | null {
+    if (o.loop && this.ended) return null;
+    const source = o.spec ?? (o.at ? AUDIO_PLAYER_ACTOR : AUDIO_PLAYER_UI);
+    return this.audio?.play(name, { volume: o.volume, pitch: o.pitch, loop: o.loop, at: o.at, source }) ?? null;
+  }
+
+  /** Enemies-layer colliders with their GameObjects. */
+  private targets(): Target[] {
+    const out: Target[] = [];
+    for (const e of this.enemies) {
+      if (!e.node) continue;
+      for (const collider of e.hurtColliders()) {
+        if (collider.enabled === false || collider.layer !== Layer.ENEMIES) continue;
+        const node = e.node(collider);
+        if (node && !node.destroyed) out.push({ collider, node });
+      }
+    }
+    return out;
+  }
+
+  /** Spell, nail art and charm hit boxes of this physics step. */
+  stepHits: SpellHitEvent[] = [];
+
   /** The Knight's transform (z 0.004), read live by sources that follow him. */
   private readonly knightPos: AudioPos = ((f: Fight) => ({
     get x() { return f.hero.body.x; },
@@ -200,16 +259,14 @@ export class Fight {
   private heroSfx(name: string, volume?: number) {
     const s = heroSoundSource(name);
     const at = s.follow ? this.knightPos : { x: this.hero.body.x, y: this.hero.body.y, z: KNIGHT_Z };
-    // HeroAudioController: Knight/Sounds/Jump, Landing and Walljump are volume 0.5; JUMP and SOFT_LANDING both
-    // re-randomise the Jump source's pitch (0.9–1.1; the landing case randomises Jump, not Landing — as in the
-    // game), WALLJUMP the Walljump source's
+    // HeroAudioController: Knight/Sounds/Jump and Walljump are volume 0.5, pitch 0.9–1.1. The soft landing is played
+    // by the SoftLandEffect prefab instead (PlayOneShot, volume 1, pitch 1)
     let pitch = 1;
     let vol = volume ?? 1;
-    if (name === HERO_SOUNDS.JUMP || name === HERO_SOUNDS.SOFT_LANDING) this.jumpPitch = 0.9 + Math.random() * 0.2;
+    if (name === HERO_SOUNDS.JUMP) this.jumpPitch = 0.9 + Math.random() * 0.2;
     if (name === HERO_SOUNDS.WALLJUMP) this.wallJumpPitch = 0.9 + Math.random() * 0.2;
     if (name === HERO_SOUNDS.JUMP) { pitch = this.jumpPitch; vol *= 0.5; }
     if (name === HERO_SOUNDS.WALLJUMP) { pitch = this.wallJumpPitch; vol *= 0.5; }
-    if (name === HERO_SOUNDS.SOFT_LANDING) vol *= 0.5;
     this.audio?.play(name, { volume: vol, pitch, source: s.spec, at });
   }
 
@@ -227,11 +284,13 @@ export class Fight {
 
   /** Start/stop a looping AudioSource. */
   loop(name: string, playing: boolean) {
+    if (name === HERO_SOUNDS.FALLING) this.shake.setVar("RumblingFall", playing); // StartFallRumble
     const cur = this.loops.get(name);
     if (playing && !cur && !this.debug.paused) {
       const s = heroSoundSource(name);
       // Knight/Sounds/Wallslide isn't a looping source: one play per slide (HeroController plays it once)
-      const looped = name !== HERO_SOUNDS.WALLSLIDE;
+      // (nor is the nail art charge-up)
+      const looped = name !== HERO_SOUNDS.WALLSLIDE && name !== HERO_SOUNDS.NAIL_ART_CHARGE && name !== "hero_super_dash_charge";
       const falling = name === HERO_SOUNDS.FALLING;
       const h = this.audio?.play(name, { loop: looped, volume: falling ? 0 : 1, source: s.spec, at: this.knightPos });
       if (h) {
@@ -257,6 +316,7 @@ export class Fight {
   stopLoops() {
     for (const l of this.loops.values()) l.stop();
     this.loops.clear();
+    this.hero.charms?.stop();
   }
 
   private heroEvent(e: HeroEvent, data?: unknown) {
@@ -264,32 +324,47 @@ export class Fight {
       const d = data as { amount?: number } | undefined;
       if (d?.amount) this.hitsTaken++;
     }
-    if (e === "shake") this.cameraShake((data as { big?: boolean })?.big ? 0.35 : 0.2, 0.25);
+    if (e === "landHard") this.shake.event("AverageShake"); // HardLandEffect.OnEnable
+    if (e === "quakeCam") this.camera.setQuake(data as boolean); // CameraTarget.SetQuake
+    if (e === "shake") this.shake.event(data as string);
+    if (e === "artCharged") this.knightFx.nailArtFlash();
     if (e === "death") this.heroDied();
-    // A lethal hit goes straight to Die(): StartRecoil (damageEffectFSM "DAMAGE") never runs.
-    if (e === "damaged" && (data as { amount?: number })?.amount && this.hero.playerData.health > 0) {
-      // Knight/Effects/Damage Effect "Knight Damage" FSM: Hit Crack + GhostDark slashes + AverageShake
-      this.fx.heroDamage(this.hero.body.x, this.hero.body.y);
+    if (e === "damageEffect") {
+      // Knight/Effects/Damage Effect "Knight Damage" FSM (a lethal hit goes straight to Die, without StartRecoil)
+      this.shake.event("AverageShake");
+      this.audio?.heroDamaged(); // DAMAGE LOWPASS
       this.knightFx.damage(); // DAMAGE → Vignette "Darkness Control" + HeroLight "HeroLight Control"
     }
     if (e === "thunk") {
       const p = data as Vec2;
       this.fx.play("Thunk", p.x, p.y, { sx: 1, sy: 1, rot: Math.random() * Math.PI * 2 });
     }
+    this.moveFx.on(e, data);
     this.onHeroEvent?.(e, data);
   }
 
   /** HeroController.Die: renderer.enabled = false, heroDeathPrefab.SetActive(true), then (next frame) gm.PlayerDead. */
   private heroDied() {
     const h = this.hero;
+    this.audio?.heroDied();
+    this.moveFx.died();
+    h.charms?.onHeroDeath();
     this.heroDeath = new HeroDeath(
       {
         lib: this.lib, world: this.world, playerData: h.playerData, co: this.co, fx: this.fx,
         // Hero Death Anim spawns its audio players at the Hero Death object (where the Knight died)
         sfx: (n, v) => this.sfx(n, v, 1, { x: h.body.x, y: h.body.y, z: KNIGHT_Z }, heroDeathSoundSource(n)),
-        cameraShake: (m, t) => this.cameraShake(m, t),
+        shake: this.shake,
         freezeMomentType: (t) => this.freezeMomentType(t),
         lightDeath: () => this.knightFx.death(),
+        geoToZero: () => {
+          h.playerData.geo = 0;
+          h.geoEvents.toZero = true;
+        },
+        soulLost: () => {
+          h.soulEvent("MP LOSE");
+          h.soulEvent("MP RESERVE ZERO");
+        },
         overLayer: this.knightFx.overLayer,
       },
       h.body.x, h.body.y, h.body.scaleX,
@@ -323,8 +398,9 @@ export class Fight {
     this.onEnd?.({ result, time: this.elapsed, hitsTaken: this.hitsTaken });
   }
 
-  cameraShake(mag: number, time: number) {
-    this.shake = { t: Math.max(this.shake.t, time), mag: Math.max(this.shake.mag, mag) };
+  /** GameManager.TimeSlowed: a freeze moment (hit-stop) is running. */
+  get timeSlowed() {
+    return this.timeSlowedCount > 0;
   }
 
   // ---- GameManager.FreezeMoment / SetTimeScale
@@ -344,6 +420,8 @@ export class Fight {
       1: [0.04, 0.03, 0.04, 0],
       2: [0.25, 2, 0.25, 0.15],
       3: [0.01, 0.25, 0.1, 0],
+      4: [0.01, 0.25, 0.1, 0],
+      5: [0.01, 0.25, 0.1, 0],
     };
     const p = presets[type];
     if (p) this.co.start(this.FreezeMoment(...p));
@@ -434,6 +512,11 @@ export class Fight {
     hero.update(dt);
     this.updateHeroAudio(dt);
     hero.spells?.update(dt);
+    hero.nailArts.update(dt);
+    hero.superDash?.update(dt);
+    hero.dreamNail?.update(dt);
+    hero.charms?.update(dt);
+    this.moveFx.update(dt);
     this.heroDeath?.update(dt);
     for (const e of this.enemies) e.update?.(dt);
     this.arena.update?.(this, dt);
@@ -442,25 +525,26 @@ export class Fight {
     hero.runCoroutines(dt);
     this.co.tick();
     this.fx.update(dt);
+    this.prefabFx.update(dt);
     this.blanker.update(dt);
     // LateUpdate
     hero.lateUpdate();
     hero.animCtrl.animator.update(dt);
+    hero.nailArts.lateUpdate(dt);
+    hero.superDash?.lateUpdate(dt);
+    hero.dreamNail?.lateUpdate(dt);
+    hero.charms?.lateUpdate(dt);
     for (const s of Object.values(hero.slashes)) s.anim.update(dt);
     this.heroDeath?.lateUpdate(dt);
     for (const e of this.enemies) e.lateUpdate?.(dt);
     this.enemies = this.enemies.filter((e) => e.active);
     this.cameraLateUpdate(dt);
 
-    if (this.shake.t > 0) {
-      this.shake.t -= unscaled;
-      const m = this.shake.mag * Math.max(0, Math.min(1, this.shake.t / 0.1));
-      this.view.shakeX = (Math.random() * 2 - 1) * m;
-      this.view.shakeY = (Math.random() * 2 - 1) * m;
-      if (this.shake.t <= 0) this.shake.mag = 0;
-    } else {
-      this.view.shakeX = this.view.shakeY = 0;
-    }
+    this.shake.setVar("RumblingFocus", !!hero.spells?.focusLines || !!hero.superDash?.rumble1);
+    this.shake.setVar("RumblingFocus2", !!hero.superDash?.rumble2); // Spell Control: on in Focus, off when it ends
+    this.shake.update(dt);
+    this.view.shakeX = this.shake.x;
+    this.view.shakeY = this.shake.y;
     this.updateListener(dt);
   }
 
@@ -468,12 +552,12 @@ export class Fight {
     const hero = this.hero;
     hero.fixedUpdate();
     hero.spells?.fixedUpdate();
+    hero.nailArts.fixedUpdate();
+    hero.superDash?.fixedUpdate();
     for (const s of Object.values(hero.slashes)) s.fixedUpdate();
     for (const e of this.enemies) e.fixedUpdate?.();
     this.heroDeath?.fixedUpdate();
     hero.physicsStep();
-    // all bodies have moved: trigger callbacks (Unity runs them after the whole physics step)
-    for (const e of this.enemies) e.afterPhysics?.();
     if (hero.spells) {
       hero.spells.afterPhysics();
       hero.spells.stepProjectiles(FIXED_DT, (x, y, dx, reach) => {
@@ -487,18 +571,24 @@ export class Fight {
         }
         return !!this.world.raycast({ x, y }, { x: Math.sign(dx) || 1, y: 0 }, Math.abs(dx) + reach, 1 << Layer.TERRAIN);
       });
-      // spell hit boxes ("damages_enemy" with attackType Spell): TakeDamage every step while overlapping
-      for (const h of hero.spells.hits()) {
-        for (const e of this.enemies) {
-          for (const c of e.hurtColliders()) {
-            if (c.enabled === false || !colliderOverlapsPoly(c, h.poly)) continue;
-            const hit = {
-              source: h.source, attackType: h.attackType, circleDirection: false, damageDealt: h.damage,
-              direction: h.direction, ignoreInvulnerable: false, magnitudeMultiplier: h.magnitude, multiplier: 1,
-            };
-            if (e.damageTarget) e.damageTarget(c, hit);
-            else e.health?.Hit(hit);
-          }
+    }
+    hero.charms?.fixedUpdate();
+    hero.dreamNail?.afterPhysics();
+    this.stepHits = [...(hero.spells?.hits() ?? []), ...hero.nailArts.hits(), ...(hero.superDash?.hits() ?? []), ...(hero.charms?.hits() ?? [])];
+    // all bodies have moved: trigger callbacks (Unity runs them after the whole physics step)
+    for (const e of this.enemies) e.afterPhysics?.();
+    // spell, nail art and charm hit boxes ("damages_enemy"): TakeDamage every step while overlapping
+    for (const h of this.stepHits) {
+      const source = h.sendEvent ? { ...h.source, sendEvent: h.sendEvent } : h.source;
+      for (const e of this.enemies) {
+        for (const c of e.hurtColliders()) {
+          if (h.damage <= 0 || c.enabled === false || !colliderOverlapsPoly(c, h.poly)) continue;
+          const hit = {
+            source, attackType: h.attackType, circleDirection: false, damageDealt: h.damage,
+            direction: h.direction, ignoreInvulnerable: !!h.ignoreInvulnerable, magnitudeMultiplier: h.magnitude, multiplier: 1,
+          };
+          if (e.damageTarget) e.damageTarget(c, hit);
+          else e.health?.Hit(hit);
         }
       }
     }
@@ -599,8 +689,15 @@ export class Fight {
     };
   }
 
+  /** The Knight's transform as it is drawn: what his child effects follow. */
+  private knightXf() {
+    const b = this.hero.body, a = Math.min(1, this.acc / FIXED_DT);
+    return { x: b.prevX + (b.x - b.prevX) * a, y: b.prevY + (b.y - b.prevY) * a, z: KNIGHT_Z, sx: b.scaleX, sy: 1 };
+  }
+
   /** Update phase: lock-area triggers, CameraTarget.Update, Knight light/vignette tweens. */
   private cameraUpdate(dt: number) {
+    this.camera.superDashing = !!this.hero.superDash?.cameraDash;
     this.camera.update(dt, this.heroCam());
     this.knightFx.update(dt);
   }
@@ -610,6 +707,7 @@ export class Fight {
     this.camera.lateUpdate(dt, this.heroCam());
     this.view.x = this.camera.x;
     this.view.y = this.camera.y;
+    this.view.dist = CAM_DIST - (this.hero.spells?.zoom ?? 0);
   }
 
   private render() {
@@ -663,7 +761,14 @@ export class Fight {
     this.renderHx = hx;
     this.renderHy = hy;
     list.push(this.knightDrawable);
+    for (const d of this.fx.drawables()) list.push(d);
+    for (const d of this.prefabFx.drawables()) list.push(d);
+    if (hero.spells) for (const d of hero.spells.drawables(hx - hero.body.x, hy - hero.body.y)) list.push(d);
     for (const d of this.knightFx.drawables(hx, hy, Math.sign(hero.body.scaleX) || 1)) list.push(d);
+    for (const d of hero.nailArts.drawables(hx, hy, this.knightFx.overLayer)) list.push(d);
+    if (hero.superDash) for (const d of hero.superDash.drawables(hx, hy, this.knightFx.overLayer)) list.push(d);
+    if (hero.dreamNail) for (const d of hero.dreamNail.drawables()) list.push(d);
+    if (hero.charms) for (const d of hero.charms.drawables(alpha)) list.push(d);
     if (this.heroDeath) for (const d of this.heroDeath.drawables(alpha)) list.push(d);
     sortDrawables(list);
     const dynNear = this.frameDynNear, dynFar = this.frameDynFar;
@@ -703,7 +808,7 @@ export class Fight {
     view.screen();
   }
 
-  /** The Knight, his slashes, effects, spells and hit fx (sorting layer Default, order 0, z 0.004). */
+  /** The Knight, his slashes, nail arts and charm sprites (sorting layer Default, order 0, z 0.004). */
   private drawKnight(v: View) {
     const hero = this.hero, hx = this.renderHx, hy = this.renderHy;
     v.setDepth(0.004);
@@ -721,8 +826,10 @@ export class Fight {
       this.lib.draw(v.ctx, s.anim.spriteFrame, p.x + (hx - hero.body.x), p.y + (hy - hero.body.y), s.worldScaleX(), s.scale.y);
     }
     hero.drawEffects(v, hx - hero.body.x, hy - hero.body.y);
-    hero.spells?.draw(v);
-    this.fx.draw(v);
+    hero.nailArts.draw(v, hx, hy);
+    hero.superDash?.draw(v, hx, hy);
+    hero.dreamNail?.draw(v, hx, hy);
+    hero.charms?.draw(v, hx, hy);
   }
 
   private drawDebug(ox: number, oy: number) {
@@ -764,6 +871,7 @@ export class Fight {
     }
     hero.drawDebug(view, ox, oy);
     hero.spells?.drawDebug(view);
+    hero.nailArts.drawDebug(ctx);
     // enemies
     for (const e of this.enemies) {
       ctx.strokeStyle = "#ff8a3c";

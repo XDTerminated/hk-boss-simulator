@@ -122,7 +122,12 @@ _vorbis_mod = None
 _header_cache = {}
 
 
-def _pyogg_dir():
+def _native_lib_dir():
+    """Folder holding libogg/libvorbis: .tools/libbuild/lib (built by setup.sh; the PyOgg wheel ships no macOS or
+    Linux binaries), else the PyOgg package."""
+    local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".tools", "libbuild", "lib")
+    if os.path.isdir(local):
+        return os.path.abspath(local)
     spec = importlib.util.find_spec("pyogg")
     if spec is None or not spec.submodule_search_locations:
         raise RuntimeError("PyOgg not installed (pip install --pre pyogg) - needed for libvorbis/libogg DLLs")
@@ -130,11 +135,11 @@ def _pyogg_dir():
 
 
 def _vorbis():
-    """Import fsb5.vorbis with its native libs pointed at PyOgg's bundled DLLs."""
+    """Import fsb5.vorbis with its native libs pointed at our libogg/libvorbis."""
     global _vorbis_mod
     if _vorbis_mod is None:
         import fsb5.utils
-        d = _pyogg_dir()
+        d = _native_lib_dir()
         if hasattr(os, "add_dll_directory"):
             os.add_dll_directory(d)
 

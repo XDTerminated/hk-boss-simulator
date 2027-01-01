@@ -35,8 +35,11 @@ const sfx = new Map<string, number>();
 const fakeAudio = {
   loadBank: () => Promise.resolve(null),
   play: (clip: string) => { sfx.set(clip, (sfx.get(clip) ?? 0) + 1); if (clip === "Boss Defeat") audioLog.push(`${t.toFixed(2)} sting ${clip}`); return { stop() {} }; },
-  playMusic: (clip: string) => audioLog.push(`${t.toFixed(2)} music ${clip}`),
-  stopMusic: (fade: number) => audioLog.push(`${t.toFixed(2)} stop music (${fade}s)`),
+  applyMusicCue: (cue: string) => audioLog.push(`${t.toFixed(2)} cue ${cue}`),
+  musicSnapshot: (name: string, time: number) => audioLog.push(`${t.toFixed(2)} ${name} (${time}s)`),
+  applyAtmosCue: () => {},
+  heroDamaged: () => {},
+  heroDied: () => {},
   setListener: () => {},
 };
 const knight = await SpriteLibrary.load("/extracted/knight");
@@ -144,7 +147,8 @@ check("camera: lock B (x 21.6–33.83, y 31.37)", fight.camera.y > 31.3 && fight
 hero.body.x = hero.body.prevX = 20;
 const attacks = new Set<string>();
 const t0 = t;
-while (t - t0 < 25) {
+// (his moves are random: go on past 25 s until a smash has sent out its wave and the wave its spurts)
+while (t - t0 < 25 || (t - t0 < 120 && counters.spurts <= 10)) {
   step(1);
   const s = fkState();
   if (["JA Rise", "S Attack Antic", "Rise", "Run"].includes(s)) attacks.add(s);
@@ -166,16 +170,20 @@ step(3, ["attack"]);
 step(10);
 check("nail slash damages the armour", fk.health!.hp === hp0 - hero.playerData.nailDamage, `hp ${hp0} → ${fk.health!.hp}, flash ${fk.flash.current.toFixed(2)}, soul ${mp0} → ${hero.playerData.MPCharge}`);
 check("armour hit gives no soul (enemyType 6)", hero.playerData.MPCharge === mp0);
-// pogo: from above, down-slash onto the armour
-const fb2 = fk.worldBox()!;
-readyToSwing(() => {
-  hero.body.x = hero.body.prevX = (fb2.x0 + fb2.x1) / 2;
-  hero.body.y = hero.body.prevY = fb2.y1 + 1.6;
-  hero.body.vy = 0;
-});
+// pogo: from above, down-slash onto the armour (up to three tries: he may jump away from under the swing)
 let bounced = false;
-input.held = new Set(["attack", "down"] as ActionName[]);
-for (let i = 0; i < 20 && !bounced; i++) { step(1, ["attack", "down"]); if (hero.body.vy > 5) bounced = true; }
+for (let n = 0; n < 3 && !bounced; n++) {
+  waitFor(() => fkState() === "Idle" && Math.abs(fk.body!.vx) < 0.01, 15);
+  readyToSwing(() => {
+    const fb2 = fk.worldBox()!;
+    hero.body.x = hero.body.prevX = (fb2.x0 + fb2.x1) / 2;
+    hero.body.y = hero.body.prevY = fb2.y1 + 1.6;
+    hero.body.vy = 0;
+  });
+  input.held = new Set(["attack", "down"] as ActionName[]);
+  for (let i = 0; i < 20 && !bounced; i++) { step(1, ["attack", "down"]); if (hero.body.vy > 5) bounced = true; }
+  step(2);
+}
 check("down-slash pogo off the armour", bounced, `vy ${hero.body.vy.toFixed(2)}`);
 hero.body.x = hero.body.prevX = 20;
 step(30);
@@ -290,7 +298,7 @@ check("gates reopen", ["Battle Gate", "Battle Gate 2", "Battle Gate 3"].every((n
   const bugOut = waitFor(() => !!find("Mace Head Bug"), 7);
   const bug = find("Mace Head Bug");
   const tBug = t;
-  step(1); // the staff rebuilds its shapes (and mass) on its next physics step
+  step(2); // the staff rebuilds its shapes (and mass) on its next physics step (not every 60 Hz frame has one)
   check("Mace Head Bug crawls out ~20.5 s after [Blow] (Shake 0.5 s)", bugOut && !!bug && Math.abs(tBug - tBlow - 20.5) < 0.2 && !find("Staff Head")
     && Math.abs(bug.x - head0.x) < 0.2 && Math.abs(bug.y - head0.y - 0.33) < 0.2 && staff.body!.rigid!.shapes.length === 1,
     `at +${(tBug - tBlow).toFixed(2)}s, bug (${bug?.x.toFixed(2)}, ${bug?.y.toFixed(2)}) head was (${head0.x.toFixed(2)}, ${head0.y.toFixed(2)}), staff shapes ${staff.body!.rigid!.shapes.length}`);
@@ -337,12 +345,22 @@ check("gates reopen", ["Battle Gate", "Battle Gate 2", "Battle Gate 3"].every((n
     b.destroy();
     return res;
   };
+  {
+    const b = host.spawn("Falling Barrel", { x: 18, y: floorAt(18, 9) + 8 }, 0, 0)!;
+    step(2);
+    const before = b.fsm("Fall Barrel Control")!.stateName;
+    b.sendEvent("ORBIT SHIELD");
+    step(1);
+    const after = b.fsm("Fall Barrel Control")!.stateName;
+    check("the Dreamshield breaks a barrel", before === "Idle" && after !== "Idle", `${before} → ${after}`);
+    b.destroy();
+  }
   const upright = barrelAt(0), tilted = barrelAt(45);
   check("barrel trigger uses its rotated box (45° corner breaks on the floor, upright doesn't)", upright === "Idle" && (tilted === "Pause" || tilted === "Break"), `upright ${upright}, 45° ${tilted}`);
 }
 const music = audioLog.map((l) => l.replace(/^[\d.]+ /, ""));
 check("music: tension drone → Boss Battle 1 → silent at the floor break → Boss Defeat sting",
-  music.join(" | ") === "music S19 Optional Drone | music Boss Battle 1 | stop music (2s) | sting Boss Defeat", audioLog.join(" | "));
+  music.join(" | ") === "cue Crossroads | Silent (6s) | Tension Only (2s) | cue Boss1 | Normal (0s) | Silent (2s) | sting Boss Defeat", audioLog.join(" | "));
 check("FK sounds (land, swing, armour, roll, death)", ["false_knight_land", "false_knight_swing", "false_knight_damage_armour", "false_knight_roll", "FKnight_death", "boss_final_hit"].every((c) => sfx.has(c)),
   ["false_knight_land", "false_knight_swing", "false_knight_damage_armour", "false_knight_roll", "FKnight_death", "boss_final_hit"].filter((c) => !sfx.has(c)).join(","));
 check("no unimplemented actions in the fight", !warnings.some((w) => w.includes("not implemented")), warnings.filter((w) => w.includes("not implemented")).join(" | "));
@@ -406,6 +424,89 @@ check("west wall repaired (the Knight owns spells: hasSpell)", st("Fk Break Wall
   until(() => st2("False Knight New", "FalseyControl") === "Escaped Idle", 20);
   check("escape: Hero Escaped → FK jumps to x 43.8 and idles", escaped && st2("False Knight New", "FalseyControl") === "Escaped Idle",
     `fk x ${fk2.x.toFixed(2)} ${st2("False Knight New", "FalseyControl")}`);
+}
+
+// ---- 6. nail arts are tagged "Nail Attack": they hit the west wall too
+{
+  const lo = defaultLoadout();
+  lo.spells = { fireball: 0, quake: 0, scream: 0 };
+  lo.nailArts = { cyclone: false, greatSlash: true, dashSlash: false };
+  const f3 = new Fight(ctx, await falseKnightEntry.build({ audio: null, knight }), input as never, knight, null, lo, await SpriteLibrary.load("/extracted/spells"));
+  const g3 = (f3.enemies[0] as FsmWorld).graph;
+  const h3 = f3.hero;
+  const control = g3.findByName("Fk Break Wall")!.fsm("Control")!;
+  const hp = () => JSON.stringify([...g3.findByName("Breakable")!.fsm("Break")!.vars.entries()].filter(([k]) => /hit|hp|health/i.test(k)).map(([k, v]) => [k, v.value]));
+  const state = () => g3.findByName("Breakable")?.fsm("Break")?.stateName ?? "-";
+  const hold = () => { h3.body.x = h3.body.prevX = 12.6; h3.body.y = h3.body.prevY = 31.6; h3.body.vy = 0; h3.playerData.health = 5; };
+  input.held = new Set();
+  f3.advance(30);
+  control.setState("Breakable");
+  let arts = 0;
+  const before = hp();
+  for (let n = 0; n < 6 && state() !== "Break"; n++) {
+    // charge out of reach of the wall, so that only the nail art lands on it
+    input.held = new Set(["attack"]);
+    for (let i = 0; i < 200 && !h3.nailArts.chargedEffect; i++) { h3.body.x = h3.body.prevX = 22; h3.body.y = h3.body.prevY = 31.6; h3.body.vy = 0; h3.playerData.health = 5; f3.advance(1); }
+    hold();
+    if (h3.cState.facingRight) h3.FaceLeft();
+    input.held = new Set();
+    for (let i = 0; i < 40; i++) { hold(); f3.advance(1); }
+    arts++;
+  }
+  check("no spells: Great Slash breaks the west wall", state() === "Break", `${arts} nail arts, wall ${state()}, ${before} → ${hp()}`);
+}
+
+// ---- 7. the broken wall's roof cancels a jump; geo is picked up, and carried to the Knight by Gathering Swarm
+{
+  const lo = defaultLoadout();
+  lo.spells = { fireball: 0, quake: 0, scream: 0 };
+  const scene = async (charms: number[]) => {
+    lo.charms = charms;
+    const world = await falseKnightEntry.build({ audio: null, knight });
+    const f = new Fight(ctx, world, input as never, knight, null, lo);
+    input.held = new Set();
+    f.advance(30);
+    return f;
+  };
+  const f4 = await scene([]);
+  const h4 = f4.hero;
+  const g4 = (f4.enemies[0] as FsmWorld).graph;
+  g4.findByName("Fk Break Wall")!.fsm("Control")!.setState("Breakable");
+  f4.advance(2);
+  g4.findByName("Breakable")!.fsm("Break")!.setState("Break");
+  f4.advance(10);
+  const roof = g4.findByName("Roof Collider")!;
+  // jump up under the roof box (x 8.97–10.99, bottom y 33.62)
+  h4.body.x = h4.body.prevX = 9.9;
+  h4.body.y = h4.body.prevY = 31.6;
+  h4.body.vy = 0;
+  let cancelled = false, jumped = false, top = 0;
+  input.held = new Set(["jump"]);
+  for (let i = 0; i < 90 && !cancelled; i++) {
+    f4.advance(1);
+    if (h4.cState.jumping) { jumped = true; top = h4.body.bounds.y1; }
+    else if (jumped) cancelled = h4.body.vy <= 0;
+  }
+  input.held = new Set();
+  check("broken wall: the roof cancels a jump", roof.activeInHierarchy && jumped && cancelled && top > 33.3 && top < 33.75, `active ${roof.activeInHierarchy}, jumped ${jumped}, head at ${top.toFixed(2)}`);
+
+  for (const charms of [[], [1]]) {
+    const f = await scene(charms);
+    const h = f.hero, y = h.body.y;
+    const w = f.enemies[0] as FsmWorld;
+    const names = ["Geo Small", "Geo Med", "Geo Large"];
+    for (const n of names) w.graph.host.spawnParticles(n, { x: h.body.x - 7, y: y + 2 }, 1, 0, 0, 0, 0);
+    const coins = names.map((n) => w.graph.findByName(n));
+    f.advance(60 * 5);
+    const far = h.playerData.geo;
+    if (charms.length) check("Gathering Swarm carries geo to the Knight", coins.every(Boolean) && far === 31, `${far} geo`);
+    else {
+      h.body.x = h.body.prevX = coins[0]!.x;
+      f.advance(5);
+      for (const c of coins) if (!c!.destroyed) { h.body.x = h.body.prevX = c!.x; f.advance(5); }
+      check("geo: 1 + 5 + 25, only when touched", far === 0 && h.playerData.geo === 31, `${far} geo from afar, ${h.playerData.geo} after walking over`);
+    }
+  }
 }
 
 console.log(log.join("\n"));

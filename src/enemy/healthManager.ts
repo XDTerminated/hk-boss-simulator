@@ -113,6 +113,13 @@ export class HealthManager {
     }
   }
 
+  /** Damage over time (ExtraDamageable): no evasion, hit effects or knockback. */
+  ApplyExtraDamage(damage: number) {
+    this.hooks.sendEvent("EXTRA DAMAGED");
+    this.SubtractHealth(damage);
+    if (this.hp <= 0) this.Die(null, AttackTypes.Generic, true);
+  }
+
   SubtractHealth(damage: number) {
     if (this.damageOverride) damage = 1;
     this.hp = Math.max(this.hp - damage, -50);

@@ -16,8 +16,11 @@ export const Layer = {
   TERRAIN: 8,
   PLAYER: 9,
   ENEMIES: 11,
+  PROJECTILES: 12,
   HERO_ATTACK: 17,
+  INTERACTIVE_OBJECT: 19,
   HERO_BOX: 20,
+  ENEMY_ATTACK: 22,
 } as const;
 
 export const GRAVITY = -60; // Physics2DSettings.m_Gravity.y
@@ -303,15 +306,24 @@ export class Body {
 
     [cx, cy] = this.depenetrate(world, solids, hx, hy, cx, cy);
 
+    // (an axis blocked by another moving body: it keeps its share of the velocity but can't advance into it)
+    let blockX = false, blockY = false;
     let remaining = 1;
     for (let iter = 0; iter < 4 && remaining > 0; iter++) {
-      const dx = this.vx * dt * remaining, dy = this.vy * dt * remaining;
+      const dx = blockX ? 0 : this.vx * dt * remaining, dy = blockY ? 0 : this.vy * dt * remaining;
       if (dx === 0 && dy === 0) break;
       let bestT = Infinity, bestNx = 0, bestNy = 0, bestC: Collider | null = null;
       for (const sd of solids) {
         const sb = sd.box;
         const t = sweep(cx, cy, dx, dy, sb.x0 - hx - SKIN, sb.y0 - hy - SKIN, sb.x1 + hx + SKIN, sb.y1 + hy + SKIN);
-        if (t >= 0 && t < bestT) { bestT = t; bestNx = sweepNx; bestNy = sweepNy; bestC = sd; }
+        if (t < 0) continue;
+        // Beside the solid rather than over it (within the contact skin) and not moving towards it: the box slides
+        // past. Without this a body pressed to one wall hangs on the corner of another collider that is almost flush
+        // with it (Crossroads_04's gate at x 85.99989 and the ledge corner at x 86).
+        if (sweepNy !== 0) {
+          if ((cx - hx >= sb.x1 - 1e-4 && dx >= 0) || (cx + hx <= sb.x0 + 1e-4 && dx <= 0)) continue;
+        } else if ((cy - hy >= sb.y1 - 1e-4 && dy >= 0) || (cy + hy <= sb.y0 + 1e-4 && dy <= 0)) continue;
+        if (t < bestT) { bestT = t; bestNx = sweepNx; bestNy = sweepNy; bestC = sd; }
       }
       if (!bestC) {
         cx += dx; cy += dy;
@@ -324,6 +336,20 @@ export class Body {
       if (bestNy < 0) cy = eb.y0 - hy - SKIN; else if (bestNy > 0) cy = eb.y1 + hy + SKIN;
       // Box2D contact: the normal impulse removes the approaching velocity; friction (mixed as sqrt(a * b)) can
       // remove at most mu times that from the tangential velocity
+      const other = bestC.body;
+      if (other && !other.kinematic && !other.rigid) {
+        // two dynamic bodies (every Rigidbody2D in these fights has mass 1, restitution 0): the normal impulse gives
+        // both the average of their normal velocities, if they were approaching
+        if (bestNx !== 0) {
+          if ((this.vx - other.vx) * bestNx < 0) this.vx = other.vx = (this.vx + other.vx) / 2;
+          blockX = true;
+        } else {
+          if ((this.vy - other.vy) * bestNy < 0) this.vy = other.vy = (this.vy + other.vy) / 2;
+          blockY = true;
+        }
+        remaining *= 1 - bestT;
+        continue;
+      }
       const mu = Math.sqrt(this.friction * (bestC.friction ?? 0));
       if (bestNx !== 0 && this.vx * bestNx < 0) {
         if (mu > 0) this.vy -= Math.sign(this.vy) * Math.min(Math.abs(this.vy), mu * Math.abs(this.vx));

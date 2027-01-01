@@ -20,13 +20,13 @@ near("actor, 10 right (d 39.3905, Hermite)", spatialize(AUDIO_PLAYER_ACTOR, at(1
 near("actor, 20 right (d 43.0303)", spatialize(AUDIO_PLAYER_ACTOR, at(20), L).attenuation, 0.6016476960);
 near("actor, 25 up (d 45.5698)", spatialize(AUDIO_PLAYER_ACTOR, at(0, 25), L).attenuation, 0.2593336572);
 near("actor, 30 right (past 0.941 × 50)", spatialize(AUDIO_PLAYER_ACTOR, at(30), L).attenuation, 0);
-// pan: azimuth atan2(10, 38.1) = 14.71°, constant power between speakers at ±90°, centre = 1 per channel
+// pan: sin α = 10 / 39.3905 / √2 → α = 10.3417°; L = cos(45° + α), R = sin(45° + α) (as measured in the game's FMOD)
 const r10 = spatialize(AUDIO_PLAYER_ACTOR, at(10), L);
-near("actor, 10 right: left gain", r10.gainL, 0.9644977588 * 0.8637890712);
-near("actor, 10 right: right gain", r10.gainR, 0.9644977588 * 1.1197626715);
+near("actor, 10 right: left gain", r10.gainL, 0.9644977588 * 0.5686842);
+near("actor, 10 right: right gain", r10.gainR, 0.9644977588 * 0.8225556);
 near("actor, 10 right: no 2D share", r10.gain2D, 0);
 const rc = spatialize(AUDIO_PLAYER_ACTOR, at(0, 5), L);
-near("actor, above centre: L = R = 1", rc.gainL, 1);
+near("actor, above centre: L = R = 0.7071", rc.gainL, Math.SQRT1_2);
 near("actor, above centre: pan 0", rc.pan3D, 0);
 const rl = spatialize(AUDIO_PLAYER_ACTOR, at(-10), L);
 near("actor, 10 left mirrors 10 right", rl.gainL, r10.gainR);

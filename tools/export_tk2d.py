@@ -4,7 +4,8 @@ usage: python export_tk2d.py <assets file> <library pathID> <out dir> [--clips "
 
 Output JSON (anim.json):
   { ppu, sheets: ["sheet0.png", ...],
-    frames: [{s, x, y, w, h, ox, oy}],    # sheet index, pixel rect, local-space top-left (units)
+    frames: [{s, x, y, w, h, ox, oy, b?}], # sheet index, pixel rect, local-space top-left (units), canvas blend
+                                          # mode of the sprite's material (absent: normal alpha blending)
     clips: {name: {fps, loopStart, wrapMode, frames: [frameIdx...], events: {frameIdx: info}}} }
 Frames are stored upright (tk2d "flipped" atlas rotation undone). Local space: +x right, +y up,
 origin = GameObject pivot, unscaled (apply the transform / tk2dSprite scale at draw time).
@@ -34,6 +35,29 @@ def affine_from(p, q):
         c = u0 - a * x0 - b * y0
         rows.append((a, b, c))
     return rows
+
+
+def blend_mode(asset_file, material_ref):
+    """Canvas blend mode of a sprite definition's material (UI/BlendModes/Screen, …/LinearDodge, additive)."""
+    def deref(af, ref):
+        if ref["m_FileID"]:
+            path = os.path.basename(af.externals[ref["m_FileID"] - 1].path)
+            env = hkassets.load(path)
+            af = next(f for f in env.files.values() if hasattr(f, "objects"))
+        return af, af.objects[ref["m_PathID"]].read_typetree(check_read=False)
+
+    if not material_ref["m_PathID"]:
+        return None
+    af, mat = deref(asset_file, material_ref)
+    if not mat["m_Shader"]["m_PathID"]:
+        return None
+    try:
+        shader = deref(af, mat["m_Shader"])[1]["m_ParsedForm"]["m_Name"]
+    except (KeyError, FileNotFoundError):  # a built-in shader: alpha blended
+        return None
+    if "Screen" in shader:
+        return "screen"
+    return "lighter" if "LinearDodge" in shader or "Additive" in shader else None
 
 
 def render_sprite(sdef, atlas):
@@ -72,6 +96,8 @@ def main():
 
     collections = {}
     atlases = {}
+    blends = {}
+    asset_file = objs[lib_id].assets_file
 
     def collection(pid):
         if pid not in collections:
@@ -118,8 +144,12 @@ def main():
                 col = collection(sc["m_PathID"])
                 sdef = col["spriteDefinitions"][fr["spriteId"]]
                 img, ox, oy, texel = render_sprite(sdef, atlas(sc["m_PathID"], sdef["materialId"]))
+                mat = sdef["material"]
+                mk = (mat["m_FileID"], mat["m_PathID"])
+                if mk not in blends:
+                    blends[mk] = blend_mode(asset_file, mat)
                 frame_index[key] = len(rendered)
-                rendered.append({"img": img, "ox": ox, "oy": oy, "texel": texel, "name": sdef["name"]})
+                rendered.append({"img": img, "ox": ox, "oy": oy, "texel": texel, "name": sdef["name"], "blend": blends[mk]})
             idxs.append(frame_index[key])
             if fr["triggerEvent"]:
                 events[i] = fr["eventInfo"]
@@ -149,7 +179,8 @@ def main():
         s, px, py = placements[i]
         images[s].paste(r["img"], (px, py))
         frames_out.append({"s": s, "x": px, "y": py, "w": r["img"].width, "h": r["img"].height,
-                           "ox": round(r["ox"], 6), "oy": round(r["oy"], 6), "n": r["name"]})
+                           "ox": round(r["ox"], 6), "oy": round(r["oy"], 6), "n": r["name"],
+                           **({"b": r["blend"]} if r["blend"] else {})})
     sheet_names = []
     for s, im in enumerate(images):
         n = f"sheet{s}.png"

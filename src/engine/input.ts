@@ -1,12 +1,13 @@
 // Input layer modelled on the InControl setup in HeroActions.cs:
 //   left/right StateThreshold 0.3, up/down 0.5, moveVector = TwoAxis(left,right,down,up)
-//   with circular dead zone lower 0.15 / upper 0.95.
+//   with circular dead zone lower 0.15 / upper 0.95. Every other action has threshold 0.
+//   InControl's default device profile first: sticks get a circular dead zone 0.2 / 0.9, triggers a linear one.
 // State is sampled once per rendered frame (InControlManager updates before Update()).
 // Bindings are user-configurable and persisted.
 
 export type ActionName =
   | "left" | "right" | "up" | "down"
-  | "jump" | "attack" | "dash" | "cast" | "quickCast" | "superDash" | "pause";
+  | "jump" | "attack" | "dash" | "cast" | "quickCast" | "superDash" | "dreamNail" | "pause";
 
 export const ACTIONS: { name: ActionName; label: string }[] = [
   { name: "up", label: "Up" },
@@ -19,6 +20,7 @@ export const ACTIONS: { name: ActionName; label: string }[] = [
   { name: "cast", label: "Focus / Cast" },
   { name: "quickCast", label: "Quick Cast" },
   { name: "superDash", label: "Super Dash" },
+  { name: "dreamNail", label: "Dream Nail" },
   { name: "pause", label: "Pause" },
 ];
 
@@ -45,6 +47,7 @@ export function defaultBindings(): Bindings {
     cast: { keys: ["KeyA"], pad: [1] },
     quickCast: { keys: ["KeyF"], pad: [5] },
     superDash: { keys: ["KeyS"], pad: [6] },
+    dreamNail: { keys: ["KeyD"], pad: [3] },
     pause: { keys: ["Escape"], pad: [9] },
   };
 }
@@ -137,19 +140,22 @@ export class Input {
   enabled = true;
 
   private down = new Set<string>();
+  private fresh = new Set<string>(); // pressed since the last sample
   private tapped = new Set<string>(); // pressed and released between two samples
 
   constructor(target: Window = window) {
-    for (const a of ACTIONS) this.actions[a.name] = new PlayerAction(THRESHOLD[a.name] ?? 0.5);
+    for (const a of ACTIONS) this.actions[a.name] = new PlayerAction(THRESHOLD[a.name] ?? 0);
     target.addEventListener("keydown", (e) => {
       if (this.isBound(e.code) && !(e.target instanceof HTMLInputElement)) e.preventDefault();
-      if (!e.repeat) this.down.add(e.code);
+      if (!e.repeat) this.press(e.code);
     });
     target.addEventListener("keyup", (e) => {
-      if (this.down.has(e.code)) this.tapped.add(e.code);
-      this.down.delete(e.code);
+      this.release(e.code);
     });
-    target.addEventListener("blur", () => this.down.clear());
+    target.addEventListener("blur", () => {
+      this.down.clear();
+      this.fresh.clear();
+    });
 
     // Mouse buttons. Side buttons (3/4) would navigate the page Back/Forward and right-click opens the
     // context menu, so their default actions are always suppressed while the game is open.
@@ -157,13 +163,12 @@ export class Input {
     target.addEventListener("mousedown", (e) => {
       const code = mouseCode(e.button);
       if (e.button >= 3 || (this.enabled && this.isBound(code) && !isUi(e))) e.preventDefault();
-      if (!isUi(e)) this.down.add(code);
+      if (!isUi(e)) this.press(code);
     }, true);
     target.addEventListener("mouseup", (e) => {
       const code = mouseCode(e.button);
       if (e.button >= 3) e.preventDefault();
-      if (this.down.has(code)) this.tapped.add(code);
-      this.down.delete(code);
+      this.release(code);
     }, true);
     target.addEventListener("auxclick", (e) => {
       if (e.button >= 3 || this.isBound(mouseCode(e.button))) e.preventDefault();
@@ -178,9 +183,31 @@ export class Input {
     }
   }
 
-  /** Forget held/tapped keys (entering or leaving a menu): nothing carries over as a press. */
+  private press(code: string) {
+    this.down.add(code);
+    this.fresh.add(code);
+  }
+
+  private release(code: string) {
+    // only a press the game hasn't sampled yet is kept for one more sample
+    if (this.fresh.has(code)) this.tapped.add(code);
+    this.down.delete(code);
+  }
+
+  /**
+   * Back in the fight from a menu: whatever is physically held reads as held, but not as newly pressed (so a held
+   * direction survives a pause, and the button that chose "Resume" doesn't make the Knight jump).
+   */
+  resume() {
+    this.tapped.clear();
+    this.update();
+    this.update();
+  }
+
+  /** Forget held/tapped keys: nothing carries over as a press. */
   reset() {
     this.down.clear();
+    this.fresh.clear();
     this.tapped.clear();
     for (const a of ACTIONS) this.actions[a.name].commit(0);
     this.moveX = this.moveY = 0;
@@ -205,16 +232,24 @@ export class Input {
     return Array.from(pads).find((p) => p && p.connected) ?? null;
   }
 
+  /** Right stick up / down (HeroActions rs_up, rs_down; threshold 0.5): look up / down. */
+  rsUp = false;
+  rsDown = false;
+
   /** Sample all devices. Call once per rendered frame, before the hero's Update(). */
   update() {
     const pad = Input.pad();
     const raw = {} as Record<ActionName, number>;
+    const stick = (i: number): [number, number] => (pad ? circularDeadZone(pad.axes[i] ?? 0, pad.axes[i + 1] ?? 0, 0.2, 0.9) : [0, 0]);
+    const [ax, ay] = stick(0);
+    const ry = this.enabled ? stick(2)[1] : 0;
+    this.rsUp = -ry > 0.5;
+    this.rsDown = ry > 0.5;
     for (const a of ACTIONS) {
       const name = a.name;
       let v = this.keyValue(name);
       if (pad) {
-        for (const b of this.bindings[name].pad) v = Math.max(v, pad.buttons[b]?.value ?? 0);
-        const ax = pad.axes[0] ?? 0, ay = pad.axes[1] ?? 0;
+        for (const b of this.bindings[name].pad) v = Math.max(v, Math.min(1, ((pad.buttons[b]?.value ?? 0) - 0.2) / 0.7));
         if (name === "left") v = Math.max(v, -ax);
         if (name === "right") v = Math.max(v, ax);
         if (name === "up") v = Math.max(v, -ay);
@@ -227,5 +262,6 @@ export class Input {
     const y = valueFromSides(raw.down, raw.up);
     [this.moveX, this.moveY] = circularDeadZone(x, y, 0.15, 0.95);
     this.tapped.clear();
+    this.fresh.clear();
   }
 }

@@ -13,7 +13,8 @@ is git-ignored and never distributed, so anyone running this extracts it from th
 - **Knight:** movement (exact port), nail with pogo and recoil, taking damage (knockback, hit-stop, i-frames,
   invulnerability blink), the full death sequence (Hero Death FSM: collapse, flung nail and shell, Shade, fade), soul gain, focus/heal, Vengeful Spirit and Shade Soul, Desolate Dive and
   Descending Dark, Howling Wraiths and Abyss Shriek.
-- **Charms:** 26 of 40 are simulated. The rest can be equipped but show as dimmed.
+- **Abilities:** the three nail arts, Crystal Heart (floor and wall charge) and the Dream Nail (with the bosses' thoughts).
+- **Charms:** all 40, with the game's own effects, companions and sounds.
 - **Gruz Mother**, in her original Crossroads_04 throne room:
   - The real room art with parallax, and the room's real collision.
   - Battle gates and camera locks.
@@ -28,55 +29,53 @@ is git-ignored and never distributed, so anyone running this extracts it from th
   - Music: the Crossroads drone before the fight, Boss Battle 1, silence after the floor breaks, the Boss Defeat sting.
 - **Training Room:** a sandbox with dummies to pogo, a wall-jump shaft and a spiky dummy.
 - **Interface:** Hollow Knight–style menus (Trajan Pro and Perpetua fonts, fleurs, cursor, logo).
-  - Equipment screen: abilities, spells, nail level, masks, vessels, notches, charms.
+  - The fight HUD: masks, lifeblood, soul and vessels, geo counter, low-health vignette, and its opening animation.
+  - Equipment screen: abilities, nail arts, spells, nail level, masks, vessels, notches, charms.
   - Boss select, pause menu, and a results screen with retry, equipment, boss select or title.
 - **Controls:** rebindable keyboard and gamepad, saved per browser. Audio volume settings.
 
 ## Setup
 
-Requirements: Node 22+, Python 3.11+, Hollow Knight (Steam 1.5.12620, Unity 6000.0.61f1), and the .NET SDK for
-`ilspycmd` (only needed to read game code).
+Requirements: Node 22+ and Hollow Knight installed through Steam (1.5.12620, Unity 6000.0.61f1). `npm run setup` has
+been run on macOS. It needs [`uv`](https://docs.astral.sh/uv/) and a C compiler with `make` (on a Mac: the Xcode command
+line tools), and downloads its own Python and .NET.
 
 ```sh
 npm install
-pip install UnityPy TypeTreeGeneratorAPI fsb5 soundfile fonttools pycryptodome
-pip install --pre pyogg        # libogg/libvorbis for the audio rebuild
-
-cd tools
-python export_tk2d.py resources.assets 20600 ../public/extracted/knight            # Knight animations
-python export_tk2d.py resources.assets 23263 ../public/extracted/spells            # spell effects
-python export_tk2d.py resources.assets 22801 ../public/extracted/knight_shade      # Shade (death sequence)
-python export_hero_death.py                                                        # death crack, head/nail corpses
-python export_tk2d.py sharedassets32.assets 765 ../public/extracted/enemies/giant_fly
-python export_tk2d.py sharedassets40.assets 208 ../public/extracted/enemies/fly
-python export_tk2d.py sharedassets9.assets 197 ../public/extracted/props/gates
-python export_scene.py level40 --out ../public/extracted/scenes/Crossroads_04       # room art + collision
-python export_scene.py level46 --out ../public/extracted/scenes/Crossroads_10       # False Knight room
-python export_scene.py level48 --out ../public/extracted/scenes/Crossroads_10_boss  # its additive boss scene
-python export_tk2d.py sharedassets47.assets 9 ../public/extracted/enemies/false_knight
-python export_tk2d_colliders.py sharedassets47.assets 9 ../public/extracted/enemies/false_knight/colliders.json
-python export_particles.py                                                         # ParticleSystems + debris prefabs → ../public/extracted/particles
-python export_tk2d.py sharedassets32.assets 745 ../public/extracted/enemies/false_knight/shockwave --clips "Shockwave Spurt"
-# FK props (barrel, floor, wall, staff, stun effect): export_sprites.py --out ../public/extracted/enemies/false_knight/props
-#   with the specs listed as "source" in that folder's sprites.json
-python export_ui.py                                                                # fonts, HUD, menus, icons, text
-python make_icon_map.py
-python export_area_title.py                                                        # boss title card (layout, SDF font atlas)
-# audio: see export_audio.py / collect_audio_refs.py (Knight → audio/knight, Gruz room → audio/gruz)
-python export_audio.py export sharedassets0.assets ui_button_confirm ui_change_selection ui_option_click resources.assets:1182 --out ../public/extracted/audio/ui --manifest   # menu sounds
-# FSMs:  see dump_fsm.py; the Gruz fight's dumps are copied into ../public/extracted/fsm/gruz/, False Knight's into
-#        ../public/extracted/fsm/false_knight/ (reference/false_knight_notes.md lists the objects)
-cd ..
-
+npm run setup         # Python packages, audio libraries, game-code decompile, then every asset (about a minute)
 npm run dev           # http://localhost:5173
-npm test              # Knight movement/damage checks (headless)
-npm run test:spells   # spell/focus checks (needs the dev server running)
-npm run test:gruz     # full Gruz Mother fight, headless (needs the dev server running)
-npm run test:fk       # full False Knight fight (stuns, rages, floor break, death, escape), headless (dev server)
-npx tsx tools/death-test.ts   # Knight death sequence timing (needs the dev server running)
 ```
 
-If the game isn't at the default Steam path, set `HK_DIR`.
+Everything `setup` downloads or builds stays in this folder, in `.tools/` and `.venv/` (git-ignored). Assets go to
+`public/extracted/`. To redo only the assets, or some of them:
+
+```sh
+npm run extract                       # all steps, in parallel
+npm run extract -- --list             # the steps
+npm run extract -- --only <step>      # one step
+```
+
+[tools/setup_assets.py](tools/setup_assets.py) lists the exact exporter call behind each step. The game is looked up in
+Steam's default folders on macOS, Windows and Linux; if yours is elsewhere, set `HK_DIR` to the `Hollow Knight`
+folder.
+
+Checks (all but `test:engine` read the extracted assets, and need the dev server running unless noted):
+
+```sh
+npm run typecheck
+npm run test:engine   # physics, input and camera-shake regressions (no server or assets needed)
+npm test              # Knight movement/damage
+npm run test:spells   # spells/focus
+npm run test:nailarts # nail arts
+npm run test:charms   # charm effects
+npm run test:abilities # Crystal Heart and Dream Nail
+npm run test:mixer    # audio mixer snapshots and effects
+npm run test:hud      # soul orb HUD, move effects, enemy geo
+npm run test:gruz     # full Gruz Mother fight, headless
+npm run test:fk       # full False Knight fight (stuns, rages, floor break, death, escape), headless
+npx tsx tools/death-test.ts          # Knight death sequence timing
+npx tsx tools/audio-spatial-test.ts  # positional audio
+```
 
 ## Controls
 
@@ -90,6 +89,8 @@ The game's defaults:
 | Dash | `C` |
 | Focus / cast | `A` (tap to cast, hold to focus) |
 | Quick cast | `F` |
+| Crystal Heart | `S` (hold, release to fly) |
+| Dream Nail | `D` (hold) |
 | Pause | `Esc` |
 
 Change them under **Controls**. Keyboard keys, all mouse buttons (left, right, middle, and the two side buttons)
@@ -110,15 +111,17 @@ game speed (1×, 0.5×, 0.25×) and hitbox toggles.
 | Timing | Unity frame order: FixedUpdate at 50 Hz, then physics, collision and trigger callbacks, then input, Update, coroutines and LateUpdate animators. `Time.timeScale` hit-stop (`GameManager.FreezeMoment`) is included |
 | Camera | `CameraTarget` + `CameraController` ported (SmoothDamp, facing lookahead, dash offset, look up/down, lock areas, `ForceCameraAspect`) ([src/render/camera.ts](src/render/camera.ts)) |
 | Look | The scene camera's post-processing: `ColorCorrectionCurves` (the room's curves and saturation), `BloomOptimized`, the blur plane behind the play area, and the Knight's HeroLight and vignette with their FSM tweens ([src/render/post.ts](src/render/post.ts), [src/render/knightFx.ts](src/render/knightFx.ts)) |
-| HUD | Layout read from the game's HUD prefab; soul vessels refill the orb as the HUD's "Vessel Drain" FSM does |
+| HUD | Layout read from the game's HUD prefab; masks, soul orb, vessels and geo counter follow their own FSMs ([src/ui/hudSoul.ts](src/ui/hudSoul.ts), [src/ui/hudHealth.ts](src/ui/hudHealth.ts)) |
+| Effects | The sprite and particle prefabs the Knight's and bosses' FSMs spawn, with their Animator curves (`tools/export_fx.py`, `tools/export_particles.py`, [src/render/prefabFx.ts](src/render/prefabFx.ts)) |
+| Sound | The game's AudioMixer groups, snapshots and effects (`tools/export_mixer.py`, [src/engine/mixer.ts](src/engine/mixer.ts)), FMOD's panning and each source's rolloff |
 
 Behaviour the port keeps from the original code:
 
 - Releasing jump cuts vertical speed to 0 once the jump has lasted at least 4 steps.
 - A dash lasts 14 physics steps.
 - Wall-slide speed reads −8.95, because one tick of gravity is applied after the clamp.
-- Multi-hit spells are spaced by each enemy's 0.2 s hit evasion. Howling Wraiths' third hit and the dive slam after a
-  fall hit only connect when timing allows, which is also true in the game.
+- Multi-hit spells are spaced by each enemy's 0.2 s hit evasion. Howling Wraiths hits three times; the dive slam after
+  a fall hit only connects when timing allows, which is also true in the game.
 
 ## Layout
 
@@ -136,14 +139,18 @@ tools/        extraction (UnityPy), FSM decoder/printer, headless tests, screens
 
 ## Not done yet
 
-- Charms: Defender's Crest, Flukenest, Thorns of Agony, Spore Shroom, Glowing Womb, Nailmaster's Glory, Shape of
-  Unn (partial), Hiveblood, Dream Wielder, Grubberfly's Elegy, Kingsoul, Dreamshield, Weaversong, Carefree Melody.
-- Nail arts, Crystal Heart, dream nail.
-- Physics: the Knight and upright bodies use a swept-AABB solver; rotating bodies (corpses, staff, rubble) use a Box2D
-  port (src/engine/rigid.ts). Contacts between several moving bodies at once can still differ slightly from Box2D.
-- Particles: a few Shuriken features no system in these fights uses (noise, trails, lights) are not simulated.
-- Audio: FMOD's exact stereo pan law and the mixer effects (reverb, the "Damaged" duck) are approximated / omitted
-  (see reference/audio_spatial_notes.md).
-- The HUD low-health vignette and the geo counter.
+Differences from the game that remain:
+
+- **Physics:** the Knight and upright bodies use a swept-box solver, and rotating bodies (corpses, staff, rubble) a Box2D
+  port ([src/engine/rigid.ts](src/engine/rigid.ts)). Stacked contacts can differ slightly from Box2D.
+- **False Knight's broken west wall:** the sloped underside of its roof is built from 0.06-unit steps.
+- **Particles:** Shuriken features that no system in these fights uses (noise, trails, lights) are not simulated.
+- **Audio:** the room reverb is a recorded impulse response of FMOD's own reverb. The music mixer's 10 Hz high-pass is
+  left out because it can't be heard.
+- **Room light:** whether the scene's ambient light tints the sprites could not be settled from the files.
+- **Falling barrels:** whether the game's object pool ever reuses a barrel in a changed state is not known.
+- **Not built, because these fights don't reach them:** spike and acid damage, essence, the Hunter's Journal message, and
+  entering through a door.
 - The Godhome (Hall of Gods) versions of the fights.
-- False Knight: the broken wall's roof jump-cancel and spell hits on the breakable wall are not simulated.
+
+False Knight's west wall can only be broken by a Knight without spells. That is the game's rule, not a gap.
