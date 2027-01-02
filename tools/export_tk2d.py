@@ -99,11 +99,22 @@ def main():
     blends = {}
     asset_file = objs[lib_id].assets_file
 
+    def open_ref(af, ref):
+        """The serialized file and object a PPtr of `af` points at (another file: the nibblers' sprites)."""
+        if ref["m_FileID"]:
+            ext = os.path.basename(af.externals[ref["m_FileID"] - 1].path)
+            af = next(f for f in hkassets.load(ext).files.values() if hasattr(f, "objects"))
+        return af, af.objects[ref["m_PathID"]]
+
+    files = {}  # collection key -> its serialized file
+
     def collection(pid):
         if pid not in collections:
-            col = objs[pid].read_typetree(check_read=False)
+            af, obj = open_ref(asset_file, {"m_FileID": pid[0], "m_PathID": pid[1]})
+            files[pid] = af
+            col = obj.read_typetree(check_read=False)
             collections[pid] = col
-            print(f"collection {col.get('spriteCollectionName')} #{pid}: {len(col['spriteDefinitions'])} sprites, "
+            print(f"collection {col.get('spriteCollectionName')} #{pid[1]}: {len(col['spriteDefinitions'])} sprites, "
                   f"premultiplied={col.get('premultipliedAlpha')}")
         return collections[pid]
 
@@ -112,7 +123,7 @@ def main():
         if key not in atlases:
             col = collection(col_id)
             tex_ref = col["textures"][material_id]
-            tex = objs[tex_ref["m_PathID"]].read()
+            tex = open_ref(files[col_id], tex_ref)[1].read()
             img = tex.image.convert("RGBA")
             if collections[col_id].get("premultipliedAlpha"):
                 px = img.load()
@@ -136,18 +147,16 @@ def main():
         events = {}
         for i, fr in enumerate(clip["frames"]):
             sc = fr["spriteCollection"]
-            if sc["m_FileID"] != 0:
-                print(f"  skip external collection in {name}")
-                continue
-            key = (sc["m_PathID"], fr["spriteId"])
+            cid = (sc["m_FileID"], sc["m_PathID"])
+            key = (cid, fr["spriteId"])
             if key not in frame_index:
-                col = collection(sc["m_PathID"])
+                col = collection(cid)
                 sdef = col["spriteDefinitions"][fr["spriteId"]]
-                img, ox, oy, texel = render_sprite(sdef, atlas(sc["m_PathID"], sdef["materialId"]))
+                img, ox, oy, texel = render_sprite(sdef, atlas(cid, sdef["materialId"]))
                 mat = sdef["material"]
-                mk = (mat["m_FileID"], mat["m_PathID"])
+                mk = (cid[0], mat["m_FileID"], mat["m_PathID"])
                 if mk not in blends:
-                    blends[mk] = blend_mode(asset_file, mat)
+                    blends[mk] = blend_mode(files[cid], mat)
                 frame_index[key] = len(rendered)
                 rendered.append({"img": img, "ox": ox, "oy": oy, "texel": texel, "name": sdef["name"], "blend": blends[mk]})
             idxs.append(frame_index[key])

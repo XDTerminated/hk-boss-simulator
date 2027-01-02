@@ -5,7 +5,7 @@ import { assetUrl, loadImage } from "./assets";
 export type WrapMode = "Loop" | "LoopSection" | "Once" | "PingPong" | "RandomFrame" | "RandomLoop" | "Single";
 
 export interface Frame { s: number; x: number; y: number; w: number; h: number; ox: number; oy: number; n: string; /** Blend mode of the sprite's material (Screen, LinearDodge). */ b?: GlobalCompositeOperation }
-export interface Clip { name: string; fps: number; loopStart: number; wrapMode: WrapMode; frames: number[] }
+export interface Clip { name: string; fps: number; loopStart: number; wrapMode: WrapMode; frames: number[]; /** Frames with a trigger event, and its text. */ events?: Record<number, string> }
 
 export class SpriteLibrary {
   constructor(
@@ -155,6 +155,8 @@ export class SpriteAnimator {
   /** Index into library.frames of the sprite currently shown. */
   spriteFrame = 0;
   onComplete: ((clip: Clip) => void) | null = null;
+  /** AnimationEventTriggered: a frame with a trigger event was reached. */
+  onTrigger: ((clip: Clip, frame: number) => void) | null = null;
   /** tk2dBaseSprite.spriteId setter side effects (UpdateCollider), called whenever the shown sprite changes. */
   onSpriteChanged: ((frame: number) => void) | null = null;
 
@@ -216,14 +218,19 @@ export class SpriteAnimator {
     this.clipTime = time;
     const n = Math.trunc(time) % clip.frames.length;
     this.showSprite(clip.frames[n]);
+    if (clip.events?.[n] !== undefined) this.onTrigger?.(clip, n);
     this.previousFrame = n;
   }
 
   private setFrame(n: number) {
-    if (this.previousFrame !== n && this.currentClip) {
-      this.showSprite(this.currentClip.frames[n]);
-      this.previousFrame = n;
-    }
+    const clip = this.currentClip, prev = this.previousFrame;
+    if (prev === n || !clip) return;
+    this.showSprite(clip.frames[n]);
+    this.previousFrame = n;
+    if (!clip.events || !this.onTrigger) return;
+    // ProcessEvents: every frame passed since the last update, around the loop point if need be
+    for (let i = prev + 1; i < (n < prev ? clip.frames.length : n + 1); i++) if (clip.events[i] !== undefined) this.onTrigger(clip, i);
+    if (n < prev && clip.wrapMode !== "PingPong") for (let i = clip.wrapMode === "LoopSection" ? clip.loopStart : 0; i <= n; i++) if (clip.events[i] !== undefined) this.onTrigger?.(clip, i);
   }
 
   private showSprite(frame: number) {

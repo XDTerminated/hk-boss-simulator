@@ -75,8 +75,6 @@ export const ZOMBIE = spec("Zombie", {
 });
 /** Mace Head Bug (sharedassets48 prefab): crawler loop, pitch 1.15, standard curve. */
 export const MACE_HEAD_BUG = spec("Mace Head Bug", { pitch: 1.15 });
-/** Battle Gate* (level40 3472, level46 5549…): linear 39 → 50, no mixer group. */
-export const BATTLE_GATE = spec("Battle Gate", { rolloffMode: Rolloff.Linear, rolloff: DEFAULT_ROLLOFF, group: null });
 /** Fk Break Wall/Breakable (level46 5545): linear 39 → 50, doppler 1. */
 export const BREAKABLE_WALL = spec("Fk Break Wall/Breakable", { rolloffMode: Rolloff.Linear, rolloff: DEFAULT_ROLLOFF, dopplerLevel: 1 });
 

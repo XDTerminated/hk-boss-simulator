@@ -14,6 +14,8 @@ export interface TargetNode {
   flash: SpriteFlash;
   parent: TargetNode | null;
   destroyed?: boolean;
+  /** ExtraDamageableProxy: who takes its damage over time. */
+  passTo?: TargetNode | null;
   readonly z?: number;
   /** EnemyDreamnailReaction: convoTitle and convoAmount. */
   dream?: { title: string; amount: number } | null;
@@ -98,7 +100,7 @@ export function terrainBetween(world: World, a: Vec2, b: Vec2) {
 
 /** CheckInvincibility, which objects tagged "Spell Vulnerable" skip. */
 export function isInvincible(n: TargetNode | null) {
-  return !!n?.health && n.health.invincible && !n.health.spellVulnerable;
+  return !!n?.health && n.health.invincible && !n.health.spellVulnerable();
 }
 
 /**

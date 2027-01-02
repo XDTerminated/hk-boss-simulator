@@ -116,7 +116,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     cameraEvent: (name) => fx.cameraEvent(name),
     cameraVar: (name, value) => fx.cameraVar(name, value),
     areaTitle: (ev) => fx.bossTitle(ev),
-    isBossScene: false,
+    bossLevel: null,
   });
   const g = w.graph;
   fx.bind(g);

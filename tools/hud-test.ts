@@ -1,9 +1,8 @@
 // Headless checks for the Soul Orb HUD state machines (src/ui/hudSoul.ts), the Knight's move effects, enemy geo and
-// spell-burnt corpses. Needs `npm run dev`.
-(globalThis as { __ASSET_BASE__?: string }).__ASSET_BASE__ = "http://localhost:5173";
+// spell-burnt corpses.
 import { falseKnightEntry } from "../src/bosses/falseKnight";
 import { AttackTypes } from "../src/enemy/healthManager";
-import { ACTIONS, type ActionName, PlayerAction } from "../src/engine/input";
+import { type ActionName } from "../src/engine/input";
 import { SpriteLibrary } from "../src/engine/tk2d";
 import type { FsmWorld } from "../src/fsm/fsmWorld";
 import { Fight } from "../src/game/fight";
@@ -11,21 +10,11 @@ import { defaultLoadout } from "../src/game/loadout";
 import { buildTrainingRoom } from "../src/game/room";
 import { loadCharmArt } from "../src/hero/charmAssets";
 import { HudSoul } from "../src/ui/hudSoul";
+import { ctx, FakeInput } from "./headless";
 
-class FakeInput {
-  actions = {} as Record<ActionName, PlayerAction>;
-  moveX = 0; moveY = 0; enabled = true; held = new Set<ActionName>(); bindings = {} as never;
-  constructor() { for (const a of ACTIONS) this.actions[a.name] = new PlayerAction(a.name === "up" || a.name === "down" ? 0.5 : 0.3); }
-  update() {
-    for (const a of ACTIONS) this.actions[a.name].commit(this.held.has(a.name) ? 1 : 0);
-    this.moveX = (this.held.has("right") ? 1 : 0) - (this.held.has("left") ? 1 : 0);
-    this.moveY = (this.held.has("up") ? 1 : 0) - (this.held.has("down") ? 1 : 0);
-  }
-}
 const [knight, spells, art, hudLib] = await Promise.all([
   SpriteLibrary.load("/extracted/knight"), SpriteLibrary.load("/extracted/spells"), loadCharmArt([]), SpriteLibrary.load("/extracted/ui/hud/hud_anim"),
 ]);
-const ctx = { canvas: { width: 1600, height: 900 } } as unknown as CanvasRenderingContext2D;
 let failed = 0, passed = 0;
 const check = (n: string, ok: boolean, d = "") => { if (ok) passed++; else failed++; console.log(`${ok ? "PASS" : "FAIL"}  ${n.padEnd(52)} ${d}`); };
 const near = (a: number, b: number, e = 0.002) => Math.abs(a - b) <= e;

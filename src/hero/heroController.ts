@@ -1,12 +1,13 @@
-// Port of HeroController.cs (Hollow Knight 1.5.12620), movement + nail subset.
+// Port of HeroController.cs (Hollow Knight 1.5.12620).
 // Method and field names follow the original so the decompiled source in
 // reference/decompiled/HeroController.cs can be read side by side.
-// Audio, particles, vibration, scene transitions, spells, damage and focus are not ported yet.
+// Spells, nail arts, Crystal Heart, Dream Nail and charms have files of their own beside this one.
+// Vibration and scene transitions are left out.
 
 import { type Coroutine, type CoroutineHandle, type CoroutineRunner, waitSeconds } from "../engine/coroutine";
 import type { AudioPos } from "../engine/audio";
 import type { Input } from "../engine/input";
-import { Body, type Collider, type ContactEvent, FIXED_DT, Layer, layerMask, type Vec2, type World } from "../engine/physics";
+import { Body, type Collider, collisionMask, type ContactEvent, FIXED_DT, Layer, layerMask, type Vec2, type World } from "../engine/physics";
 import type { SpriteLibrary } from "../engine/tk2d";
 import { SpriteFlash } from "../engine/spriteFlash";
 import { Time } from "../engine/time";
@@ -64,7 +65,6 @@ export class HeroControllerStates {
   preventDash = false;
   dashCooldown = false;
   casting = false;
-  castRecoiling = false;
   focusing = false;
   spellQuake = false;
   nailCharging = false;
@@ -134,6 +134,8 @@ export class HeroController {
   fx: PrefabFx | null = null;
   /** His transform as it is drawn (the fight interpolates it between physics steps). */
   drawn: () => Xform = () => ({ x: this.body.x, y: this.body.y, z: KNIGHT_Z, sx: this.body.scaleX, sy: 1 });
+  /** His MeshRenderer is off (a cutscene stands in for him). */
+  hidden = false;
   /** HeroAudioController is playing the run footsteps (run effect). */
   footsteps = false;
   private fallTrailGenerated = false;
@@ -247,6 +249,7 @@ export class HeroController {
   dreamNail: DreamNail | null = null;
   /** What RegainControl goes straight into. */
   startWithWallslide = false;
+  startWithJump = false;
   startWithDash = false;
   startWithAttack = false;
   /** Nail Arts FSM port. */
@@ -257,6 +260,7 @@ export class HeroController {
     this.input = env.input;
     this.body = new Body(KNIGHT_BODY.colliderOffset, KNIGHT_BODY.colliderSize, KNIGHT_BODY.edgeRadius);
     this.body.gravityScale = KNIGHT_BODY.gravityScale;
+    this.body.collideMask = collisionMask(Layer.PLAYER);
     this.animCtrl = new HeroAnimationController(this, lib);
     this.slashes = {
       Slash: new NailSlash(SLASHES.Slash, lib, this),
@@ -266,10 +270,6 @@ export class HeroController {
       WallSlash: new NailSlash(SLASHES.WallSlash, lib, this),
     };
     this.nailArts = new NailArts(this, lib);
-  }
-
-  get levelTime() {
-    return this.time;
   }
 
   get vel() {
@@ -905,10 +905,6 @@ export class HeroController {
     this.env.emit("dash");
   }
 
-  get shadowDashReady() {
-    return this.playerData.hasShadowDash && this.shadowDashTimer <= 0;
-  }
-
   // ------------------------------------------------------- FSM-facing API
 
   RelinquishControl() {
@@ -968,6 +964,13 @@ export class HeroController {
       this.airDashed = false;
       if (this.body.scaleX < 0) this.wallSlidingR = this.touchingWallR = true;
       else this.wallSlidingL = this.touchingWallL = true;
+    } else if (this.startWithJump) {
+      // HeroJumpNoEffect
+      this.ResetLook();
+      this.cState.jumping = true;
+      this.jumpQueueSteps = this.jumped_steps = 0;
+      this.jump_steps = 5;
+      this.doubleJumpQueuing = this.startWithJump = false;
     } else if (this.startWithDash) {
       this.HeroDash();
       this.doubleJumpQueuing = false;
@@ -1127,14 +1130,19 @@ export class HeroController {
     return this.damageMode !== DamageMode.NO_DAMAGE && !c.invulnerable && !c.recoiling && !c.dead && !c.hazardDeath;
   }
 
+  /** BossSceneController.BossLevel, in Godhome. */
+  bossLevel: number | null = null;
+
   TakeDamage(_go: Collider | null, damageSide: CollisionSide, damageAmount: number, hazardType: number) {
     const cState = this.cState;
     const pd = this.playerData;
     let spawnDamageEffect = true;
     if (damageAmount <= 0) return;
+    if (this.bossLevel === 1) damageAmount *= 2;
+    else if (this.bossLevel === 2) damageAmount = 9999;
     if (!this.CanTakeDamage()) {
       // spikes hurt an invulnerable Knight too
-      if (!cState.invulnerable || cState.hazardDeath || cState.dead || hazardType !== 2) return;
+      if (!cState.invulnerable || cState.hazardDeath || cState.dead || (hazardType !== 2 && hazardType !== 3)) return;
       const health = pd.health, blue = pd.healthBlue;
       if (!this.takeNoDamage) pd.TakeHealth(pd.overcharmed ? damageAmount * 2 : damageAmount);
       this.charms?.onDamaged(damageAmount, pd.health < health, pd.healthBlue < blue);
@@ -1143,7 +1151,7 @@ export class HeroController {
       if (pd.health === 0) this.env.co.start(this.Die(), this);
       else {
         this.env.sfx(HERO_SOUNDS.TAKE_HIT);
-        this.DieFromHazard();
+        this.DieFromHazard(hazardType);
       }
       return;
     }
@@ -1187,23 +1195,31 @@ export class HeroController {
       this.env.co.start(this.Die(), this);
       return;
     }
-    if (hazardType === 2) this.DieFromHazard();
+    if (hazardType === 2 || hazardType === 3 || hazardType === 5) this.DieFromHazard(hazardType);
     else this.env.co.start(this.StartRecoil(damageSide, spawnDamageEffect, damageAmount > 1), this);
   }
 
+  /** His FSMs that the fight's world runs (Surface Water). */
+  onFsmEvent: ((event: string) => void) | null = null;
+
   /** HERO DAMAGED, as the Knight's own FSMs take it. */
   private heroDamagedFsms() {
+    this.onFsmEvent?.("HERO DAMAGED");
     this.spells?.onHeroDamaged();
     this.nailArts.cancelAll();
-    this.startWithWallslide = this.startWithDash = this.startWithAttack = false;
+    this.startWithWallslide = this.startWithJump = this.startWithDash = this.startWithAttack = false;
     this.superDash?.cancel();
     this.dreamNail?.cancel();
     this.furyCheckFrames = 1; // Fury: HERO DAMAGED → (HP) Pause: NextFrameEvent → Check HP / Recheck
   }
 
-  /** DieFromHazard (spikes): he vanishes; the fight shows Knight Spike Death, fades out and calls HazardRespawn. */
-  private DieFromHazard() {
+  /** What the last DieFromHazard was: 2 spikes, 3 acid, 5 a pit. */
+  hazardKind = 2;
+
+  /** DieFromHazard: he vanishes; the fight shows Knight Spike Death or Acid Death, fades out and calls HazardRespawn. */
+  private DieFromHazard(kind: number) {
     if (this.cState.hazardDeath) return;
+    this.hazardKind = kind;
     this.disablePause = true;
     this.SetState(ActorStates.no_input);
     this.cState.hazardDeath = true;
@@ -1957,9 +1973,8 @@ export class HeroController {
   private OnCollisionEnter2D(c: ContactEvent) {
     const cState = this.cState;
     this.checkSuperDashWall();
-    // False Knight's broken wall: Roof Collider "Roof Control" FSM (CancelSuperDash, CancelHeroJump)
-    if (c.collider.tags?.has("CancelsJump")) {
-      if (cState.superDashing) this.superDash?.cancel();
+    if (c.collider.tags?.has("Roof")) { // Roof.cs
+      this.superDash?.slopeCancel();
       this.CancelHeroJump();
     }
     if (this.hero_state === ActorStates.no_input || c.collider.layer !== Layer.TERRAIN) return;

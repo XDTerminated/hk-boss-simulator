@@ -11,7 +11,7 @@ const PUSH_AIR = 5;
 
 export function bridgeHero(fight: Fight, w: FsmWorld) {
   const go = w.heroGO, h = fight.hero, ac = h.animCtrl;
-  const calls: Record<string, (arg?: unknown) => unknown> = {
+  const calls: Record<string, (arg?: unknown, arg2?: unknown) => unknown> = {
     RecoilRight: () => h.recoilRight(),
     RecoilLeft: () => h.recoilLeft(),
     RecoilDown: () => h.recoilDown(),
@@ -22,14 +22,36 @@ export function bridgeHero(fight: Fight, w: FsmWorld) {
     RegainControl: () => h.RegainControl(),
     StopAnimationControl: () => void (ac.override ??= ac.animator.currentClip?.name ?? "Idle"),
     StartAnimationControl: () => ac.releaseOverride(),
+    ResetAirMoves: () => h.ResetAirMoves(),
+    IsSwimming: () => {}, // (HeroController.Update takes it back at once: inAcid is never set)
+    NotSwimming: () => {},
+    SetStartWithJump: () => void (h.startWithJump = true),
+    AffectedByGravity: (on) => h.AffectedByGravityPublic(!!on),
     FaceLeft: () => h.FaceLeft(),
     FaceRight: () => h.FaceRight(),
     FlipSprite: () => h.FlipSprite(),
+    CanTalk: () => h.acceptingInput && h.cState.onGround && !h.controlReqlinquished && !h.cState.dead,
+    CanInspect: () => h.acceptingInput && h.cState.onGround && !h.controlReqlinquished && !h.cState.dead,
+    SetHazardRespawn: (at, right) => {
+      const p = at as { x?: number; y?: number } | null;
+      if (p && p.x !== undefined && p.y !== undefined) fight.arena.hazardRespawn = { x: p.x, y: p.y, faceRight: !!right };
+    },
+    SoulGain: () => h.SoulGain(),
+    AddMPCharge: (n) => h.AddMPCharge(Number(n ?? 0)),
+    MaxHealthKeepBlue: () => void (h.playerData.health = h.playerData.CurrentMaxHealth),
+    MaxHealth: () => void (h.playerData.health = h.playerData.CurrentMaxHealth),
+    EnterWithoutInput: () => {},
+    PreventCastByDialogueEnd: () => {},
     CanInput: () => h.acceptingInput && !h.cState.dead,
+    GetCState: (name) => !!(h.cState as unknown as Record<string, boolean>)[String(name)],
     GetState: (name) => !!(h.cState as unknown as Record<string, boolean>)[String(name)],
   };
   go.audioSpec = heroSoundSource("hero_wings").spec; // the AudioSource on the Knight himself
   for (const [n, f] of Object.entries(calls)) go.messages.set(n, f);
+  go.outsideBody = h.body;
+  h.hidden = false;
+  Object.defineProperty(go, "meshVisible", { get: () => !h.hidden, set: (v: boolean) => (h.hidden = !v) });
+  go.nativeEvents.push((ev) => ev === "FSM CANCEL" && cancelAll(fight));
 
   // Tk2dPlayAnimation & co. on the Knight drive his real animator, with his own animation control off
   let done: SpriteAnimator["onComplete"] = null;
@@ -42,7 +64,10 @@ export function bridgeHero(fight: Fight, w: FsmWorld) {
   };
   go.anim = {
     play: (name: string) => ac.playOverride(name),
-    playFromFrame: (name: string) => ac.playOverride(name),
+    playFromFrame: (name: string, frame = 0) => {
+      ac.override = name;
+      ac.animator.playFromFrame(name, frame);
+    },
     update() {},
     get playing() { return ac.animator.playing; },
     get currentClip() { return ac.animator.currentClip; },
@@ -52,6 +77,15 @@ export function bridgeHero(fight: Fight, w: FsmWorld) {
   } as unknown as SpriteAnimator;
 
   roarLock(fight, go);
+}
+
+/** FSM CANCEL: whatever he was casting or charging stops. */
+function cancelAll(fight: Fight) {
+  const h = fight.hero;
+  h.spells?.onHeroDamaged();
+  h.nailArts.cancelAll();
+  h.superDash?.cancel();
+  h.dreamNail?.cancel();
 }
 
 function roarLock(fight: Fight, go: GO) {
@@ -68,11 +102,7 @@ function roarLock(fight: Fight, go: GO) {
   });
   go.nativeEvents.push((ev) => {
     if (ev === "ROAR ENTER" && state === "Detect" && !h.cState.dead) {
-      // FSM CANCEL: whatever he was casting or charging stops
-      h.spells?.onHeroDamaged();
-      h.nailArts.cancelAll();
-      h.superDash?.cancel();
-      h.dreamNail?.cancel();
+      cancelAll(fight);
       h.RelinquishControl();
       h.AffectedByGravityPublic(true);
       if (source && !source.destroyed && source.x < go.x === h.cState.facingRight) h.FlipSprite(); // he faces the roar

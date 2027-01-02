@@ -57,13 +57,16 @@ export interface FsmHost {
    * SpawnRandomObjects / FlingObjects* (one object per call: debris rocks, spatter, geo) and SpawnBlood (kind
    * "Blood:min:max", GlobalPrefabDefaults.SpawnBlood).
    */
-  spawnParticles(kind: string, pos: Vec2, count: number, speedMin: number, speedMax: number, angleMin: number, angleMax: number, originVariation?: number): void;
+  spawnParticles(kind: string, pos: Vec2, count: number, speedMin: number, speedMax: number, angleMin: number, angleMax: number, originVariation?: number, event?: string): void;
   cameraEvent(name: string): void;
   cameraVar(name: string, value: unknown): void;
   areaTitle(event: string): void;
-  isBossScene: boolean;
-  /** InputHandler.inputActions (ListenForUp / ListenForDown). */
-  input?(name: "up" | "down"): { wasPressed: boolean; wasReleased: boolean; isPressed: boolean };
+  /** BossSceneController.BossLevel (0 Attuned, 1 Ascended, 2 Radiant), null outside Godhome (IsBossScene). */
+  bossLevel: number | null;
+  /** GameManager.GetCurrentMapZone */
+  mapZone?: string;
+  /** InputHandler.inputActions (ListenForUp / ListenForDown…). */
+  input?(name: "up" | "down" | "left" | "right" | "attack" | "jump" | "cast"): { wasPressed: boolean; wasReleased: boolean; isPressed: boolean };
   /** GameManager PlayerData access (PlayerDataBoolTest, SetPlayerDataBool/Int); absent = nothing stored. */
   playerData?: { getBool(name: string): boolean; getInt?(name: string): number; setBool(name: string, v: boolean): void; setInt(name: string, v: number): void };
 }

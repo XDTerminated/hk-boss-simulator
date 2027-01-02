@@ -1,5 +1,5 @@
 // Application shell: title → equipment → boss select → fight → results, plus pause, controls and audio.
-import { BOSSES, type BossEntry } from "../bosses/registry";
+import { type BossLevel, BOSSES, type BossEntry, LEVELS } from "../bosses/registry";
 import { Time } from "../engine/time";
 import { AudioSystem, loadVolumes, saveVolumes } from "../engine/audio";
 import { ACTIONS, type ActionName, type Bindings, defaultBindings, Input, keyLabel, padLabel } from "../engine/input";
@@ -27,6 +27,8 @@ export class App {
   private fight: Fight | null = null;
   private hud: Hud;
   private boss: BossEntry | null = null;
+  /** The difficulty picked on the boss screen: one of Godhome's, or null for the bosses' own rooms. */
+  private level = loadLevel();
   private screen: Screen = "title";
   private last = 0;
   private infoEl: HTMLElement;
@@ -112,9 +114,13 @@ export class App {
   private mount(screen: Screen, el: HTMLElement, onBack?: () => void, columns?: number) {
     this.nav?.dispose();
     this.nav = null;
+    // the same screen with a value changed: no fade, and it stays scrolled where it was
+    const before = this.ui.firstElementChild, same = before?.className.replace(" still", "") === el.className, top = same ? before!.scrollTop : 0;
     clear(this.ui);
     this.screen = screen;
+    if (same) el.classList.add("still");
     this.ui.append(el);
+    el.scrollTop = top;
     this.ui.hidden = false;
     this.nav = new MenuNav(el, { onBack, columns });
     this.uiSound("ui_change_selection");
@@ -135,6 +141,19 @@ export class App {
     return h("button", { class: `menu-item ${extra.class ?? ""}`, "data-nav": true, onclick: () => { this.uiSound("ui_button_confirm"); onClick(); } },
       h("span", { class: "pointer left" }), h("span", { class: "label" }, label), extra.sub ? h("span", { class: "sub" }, extra.sub) : null,
       h("span", { class: "pointer right" }));
+  }
+
+  /** A button with a list of values: left and right step through them, a click takes the next. */
+  private stepper(key: string, label: string, values: readonly string[], at: number, set: (v: number) => void, iconName?: string) {
+    const step = (d: number) => {
+      set((at + d + values.length) % values.length);
+      this.uiSound("ui_change_selection");
+    };
+    const el = h("button", { class: "equip-stepper", "data-nav": true, "data-adjust": true, "data-key": key, onclick: () => step(1) },
+      iconName ? icon(iconName) : null, h("span", { class: "name" }, label), h("span", { class: "value" }, "‹ ", values[at], " ›"));
+    el.addEventListener("navleft", () => step(-1));
+    el.addEventListener("navright", () => step(1));
+    return el;
   }
 
   private title(text: string) {
@@ -176,23 +195,16 @@ export class App {
         onclick: () => { set(!get()); save(); this.uiSound("ui_button_confirm"); rerender(key); },
       }, iconName ? icon(iconName) : null, h("span", { class: "name" }, label), h("span", { class: "state" }, get() ? "Equipped" : "—"));
 
-    const stepper = (key: string, label: string, values: string[], get: () => number, set: (v: number) => void, iconFor?: (v: number) => string) => {
-      const el = h("button", {
-        class: "equip-stepper", "data-nav": true, "data-adjust": true, "data-key": key,
-        onclick: () => { set((get() + 1) % values.length); save(); this.uiSound("ui_change_selection"); rerender(key); },
-      }, iconFor ? icon(iconFor(get())) : null, h("span", { class: "name" }, label), h("span", { class: "value" }, "‹ ", values[get()], " ›"));
-      el.addEventListener("navleft", () => { set((get() - 1 + values.length) % values.length); save(); this.uiSound("ui_change_selection"); rerender(key); });
-      el.addEventListener("navright", () => { set((get() + 1) % values.length); save(); this.uiSound("ui_change_selection"); rerender(key); });
-      return el;
-    };
+    const stepper = (key: string, label: string, values: string[], get: () => number, set: (v: number) => void, iconFor?: (v: number) => string) =>
+      this.stepper(key, label, values, get(), (v) => { set(v); save(); rerender(key); }, iconFor?.(get()));
 
     const used = notchesUsed(l);
     const over = used > l.notches;
     const charms = CHARMS.map((c) => {
       const on = l.charms.includes(c.id);
       return h("button", {
-        class: `charm ${on ? "on" : ""} ${c.implemented ? "" : "unimpl"}`, "data-nav": true, "data-row": true, "data-key": `charm${c.id}`,
-        title: `${c.name} — ${c.cost} notch${c.cost === 1 ? "" : "es"}${c.implemented ? "" : " (effect not simulated yet)"}`,
+        class: `charm ${on ? "on" : ""}`, "data-nav": true, "data-row": true, "data-key": `charm${c.id}`,
+        title: `${c.name} — ${c.cost} notch${c.cost === 1 ? "" : "es"}`,
         onclick: () => {
           // as in the game: a charm can be equipped only while a notch is free (so at most one charm overcharms)
           if (!on && notchesUsed(l) >= l.notches) {
@@ -202,7 +214,7 @@ export class App {
           l.charms = on ? l.charms.filter((x) => x !== c.id) : [...l.charms, c.id];
           l.overcharmed = notchesUsed(l) > l.notches;
           save();
-          this.uiSound(on ? "charm_click_in" : "charm_click_in");
+          this.uiSound("charm_click_in");
           rerender(`charm${c.id}`);
         },
       }, icon(`charm_${c.id}`, c.name), h("span", { class: "cost" }, "●".repeat(c.cost)));
@@ -220,6 +232,7 @@ export class App {
           toggle("wings", "Monarch Wings", () => l.abilities.monarchWings, (v) => (l.abilities.monarchWings = v), "ability_monarch_wings"),
           toggle("crystal", "Crystal Heart", () => l.abilities.crystalHeart, (v) => (l.abilities.crystalHeart = v), "ability_crystal_heart"),
           toggle("dreamnail", "Dream Nail", () => l.abilities.dreamNail, (v) => (l.abilities.dreamNail = v), "ability_dream_nail"),
+          toggle("isma", "Isma's Tear", () => l.abilities.ismasTear, (v) => (l.abilities.ismasTear = v), "ability_ismas_tear"),
           h("h2", {}, "Nail Arts"),
           toggle("cyclone", "Cyclone Slash", () => l.nailArts.cyclone, (v) => (l.nailArts.cyclone = v), "art_cyclone_slash"),
           toggle("greatslash", "Great Slash", () => l.nailArts.greatSlash, (v) => (l.nailArts.greatSlash = v), "art_great_slash"),
@@ -246,7 +259,6 @@ export class App {
           h("div", { class: `notches ${over ? "over" : ""}` }, `Notches ${used} / ${l.notches}`, over ? h("span", { class: "overcharmed" }, " — Overcharmed (double damage taken)") : null),
           h("div", { class: "equipped-list" }, sel.length ? sel.map((c) => c.name).join(" · ") : "No charms equipped"),
           h("div", { class: "charm-grid" }, charms),
-          h("div", { class: "hint" }, "Dimmed charms are selectable but their effect is not simulated yet."),
         ),
       ),
       h("nav", { class: "menu row" },
@@ -259,14 +271,38 @@ export class App {
 
   // ---- boss select
 
+  /** The level a boss is fought at: those only Godhome has can't do without, those it hasn't got have none. */
+  private levelOf(b: BossEntry): BossLevel | undefined {
+    return b.godhome ? this.level ?? (b.godhome === "only" ? 0 : undefined) : undefined;
+  }
+
   showBosses() {
+    const place = (b: BossEntry) => {
+      const level = this.levelOf(b);
+      return level === undefined ? b.area : `Godhome · ${LEVELS[level]}`;
+    };
+    const hints = [
+      "Every boss in the room where you meet it. Those only Godhome has are fought Attuned.",
+      "The Hall of Gods' first difficulty.",
+      "More health or a harder room, and every hit takes twice the masks.",
+      "Ascended, and a single hit ends the fight.",
+    ];
     const el = h("div", { class: "screen bosses" },
       this.title("Choose Your Foe"),
+      h("div", { class: "difficulty" },
+        this.stepper("level", "Difficulty", ["Own Room", ...LEVELS], this.level === null ? 0 : this.level + 1, (v) => {
+          this.level = v ? ((v - 1) as BossLevel) : null;
+          saveLevel(this.level);
+          this.showBosses();
+          this.nav?.select(0);
+        }),
+        h("div", { class: "hint" }, hints[this.level === null ? 0 : this.level + 1]),
+      ),
       h("div", { class: "boss-list" },
         BOSSES.map((b) =>
           h("button", { class: "boss-card", "data-nav": true, onclick: () => { this.uiSound("ui_button_confirm"); void this.startFight(b); } },
             h("div", { class: "portrait" }, b.portrait ? h("img", { src: b.portrait, alt: "" }) : icon(`boss_${b.id}`)),
-            h("div", { class: "boss-text" }, h("div", { class: "boss-name" }, b.name), h("div", { class: "boss-area" }, b.area),
+            h("div", { class: "boss-text" }, h("div", { class: "boss-name" }, b.name), h("div", { class: "boss-area" }, place(b)),
               h("div", { class: "boss-desc" }, b.description)),
           ),
         ),
@@ -274,6 +310,7 @@ export class App {
       h("nav", { class: "menu" }, this.item("Back", () => this.showEquipment())),
     );
     this.mount("bosses", el, () => this.showEquipment());
+    this.nav!.select(1); // the first boss, below the difficulty
   }
 
   // ---- fight
@@ -289,7 +326,7 @@ export class App {
     const fx = new FxLayer(this.hitFxLib);
     let arena, charmArt;
     try {
-      arena = await boss.build({ audio: this.audio, knight: this.knight });
+      arena = await boss.build({ audio: this.audio, knight: this.knight, level: this.levelOf(boss) });
       [charmArt] = await Promise.all([loadCharmArt(this.loadout.charms, this.loadout.abilities), fx.loadCrack()]);
     } catch (e) {
       console.error(e);
@@ -388,13 +425,14 @@ export class App {
     this.input.enabled = false;
     // the fight stops updating behind the results screen: stop its loops (Gruz's buzz, footsteps…)
     this.audio.stopSessionLoops(0.3);
-    const won = o.result === "victory";
+    const won = o.result === "victory", level = this.boss ? this.levelOf(this.boss) : undefined;
     const t = `${Math.floor(o.time / 60)}:${(o.time % 60).toFixed(2).padStart(5, "0")}`;
     const el = h("div", { class: `screen results ${won ? "won" : "lost"}` },
       this.title(won ? `${this.boss?.name ?? "Boss"} Defeated` : "Defeated"),
       h("div", { class: "stats" },
         h("div", {}, h("span", {}, "Time"), h("b", {}, t)),
         h("div", {}, h("span", {}, "Hits taken"), h("b", {}, String(o.hitsTaken))),
+        level === undefined ? null : h("div", {}, h("span", {}, "Difficulty"), h("b", {}, LEVELS[level])),
       ),
       h("nav", { class: "menu" },
         this.item(won ? "Fight Again" : "Retry", () => this.boss && void this.startFight(this.boss)),
@@ -536,6 +574,18 @@ export class App {
       `${f.stats().fps.toFixed(0)} fps · F1 hides`,
     ].join("\n");
   }
+}
+
+const LEVEL_KEY = "hkbt.level";
+
+function loadLevel(): BossLevel | null {
+  const v = localStorage.getItem(LEVEL_KEY);
+  return v === "0" || v === "1" || v === "2" ? (Number(v) as BossLevel) : null;
+}
+
+function saveLevel(v: BossLevel | null) {
+  if (v === null) localStorage.removeItem(LEVEL_KEY);
+  else localStorage.setItem(LEVEL_KEY, String(v));
 }
 
 export { type Screen };

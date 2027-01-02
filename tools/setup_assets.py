@@ -10,10 +10,12 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+
+import hkassets
+from export_boss import GODHOME
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join("..", "public", "extracted")
@@ -53,10 +55,38 @@ COLLIDERS = ("giant_fly", "false_knight", "zombie_barger", "zombie_hornhead", "z
 
 SCENES = [("level40", "Crossroads_04"), ("level46", "Crossroads_10"), ("level48", "Crossroads_10_boss"),
           ("level132", "Fungus1_04"), ("level133", "Fungus1_04_boss"), ("level45", "Crossroads_09"),
-          ("level179", "Fungus2_15"), ("level180", "Fungus2_15_boss")]
+          ("level179", "Fungus2_15"), ("level180", "Fungus2_15_boss"),
+          ("level156", "Fungus1_29"), ("level101", "Ruins1_24"), ("level102", "Ruins1_24_boss"),
+          ("level354", "Waterways_05"), ("level355", "Waterways_05_boss"),
+          # src/bosses/roster.ts
+          ("level148", "Fungus1_20_v02"), ("level109", "Ruins1_31b"), ("level260", "Mines_18"),
+          ("level261", "Mines_18_boss"), ("level271", "Mines_32"), ("level343", "Abyss_19"),
+          ("level397", "Dream_03_Infected_Knight"), ("level124", "Ruins2_11"), ("level126", "Ruins2_11_boss"),
+          ("level113", "Ruins2_03"), ("level115", "Ruins2_03_boss"), ("level228", "Fungus3_archive_02"),
+          ("level229", "Fungus3_archive_02_boss"), ("level290", "Deepnest_32"), ("level487", "GG_Nosk_Hornet"),
+          ("level208", "Fungus3_23"), ("level209", "Fungus3_23_boss"), ("level324", "Deepnest_East_Hornet"),
+          ("level325", "Deepnest_East_Hornet_boss"), ("level360", "Waterways_12"), ("level361", "Waterways_12_boss"),
+          ("level441", "GG_God_Tamer"), ("level456", "GG_Oblobbles"), ("level389", "Hive_05"),
+          ("level409", "Room_Final_Boss_Core"), ("level407", "Dream_Final_Boss"), ("level395", "Dream_01_False_Knight"),
+          ("level396", "Dream_02_Mage_Lord"), ("level398", "Dream_04_White_Defender"), ("level399", "Dream_Mighty_Zote"),
+          ("level391", "Grimm_Main_Tent"), ("level392", "Grimm_Main_Tent_boss"), ("level393", "Grimm_Nightmare"),
+          ("level237", "RestingGrounds_02"), ("level238", "RestingGrounds_02_boss"), ("level231", "Cliffs_02"),
+          ("level232", "Cliffs_02_boss"), ("level194", "Fungus2_32"), ("level220", "Fungus3_40"),
+          ("level221", "Fungus3_40_boss"), ("level161", "Fungus1_35"), ("level314", "Deepnest_East_10"),
+          ("level298", "Deepnest_40"), ("level457", "GG_Painter"), ("level454", "GG_Nailmasters"),
+          ("level460", "GG_Sly"), ("level447", "GG_Hollow_Knight"), ("level459", "GG_Radiance"),
+          ("level486", "GG_Mantis_Lords_V"),
+          *((f"level{lv}", scene) for rooms in GODHOME.values() for lv, scene in rooms)]
 
 # fights built from their scene objects (export_boss.py, src/bosses/kit.ts)
-BOSSES = ("hornet", "mawlek", "mantis_lords")
+BOSSES = ("hornet", "mawlek", "mantis_lords", "moss_charger", "soul_master", "dung_defender",
+          "vengefly_king", "soul_warrior", "crystal_guardian", "enraged_guardian", "broken_vessel", "lost_kin",
+          "collector", "watcher_knights", "uumuu", "nosk", "winged_nosk", "traitor_lord", "hornet_sentinel",
+          "flukemarm", "god_tamer", "oblobbles", "hive_knight", "hollow_knight", "radiance", "failed_champion",
+          "soul_tyrant", "white_defender", "grey_prince", "grimm", "nightmare_king", "xero", "gorb", "elder_hu",
+          "marmu", "no_eyes", "markoth", "galien", "sheo", "nailmasters", "sly", "pure_vessel", "absolute_radiance",
+          "sisters",
+          *(f"gg_{b}{v}" for b, rooms in GODHOME.items() for _, v in zip(rooms, ("", "_v"))))
 
 # False Knight's props: Unity sprites of his room (sharedassets46), fight (sharedassets48) and the stun effect
 FK_PROPS = (
@@ -131,8 +161,7 @@ FIGHT_AUDIO = {
 
 def run(name, *args):
     t = time.time()
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
-    p = subprocess.run([sys.executable, *map(str, args)], cwd=HERE, env=env, capture_output=True, text=True, encoding="utf-8")
+    p = hkassets.run_exporter(args, HERE)
     # exporters report missing clips and the like as "! ..." lines without failing
     notes = [ln for ln in (p.stdout + p.stderr).splitlines() if ln.startswith(("!", "FAIL", "  !"))]
     ok = p.returncode == 0 and not notes

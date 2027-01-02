@@ -1,9 +1,8 @@
 // Port of the Knight's "Spell Control" FSM (reference/fsm/knight/Knight__Spell Control.json) plus the
 // spell objects it drives (Fireball Top/Fireball, Q Slam, Q Fall Damage, Scr Heads, …).
 // Timings, speeds, costs and damage values are the ones in the dumped FSMs / prefabs.
-import { type Box, Layer, polyOverlapsBox, type Vec2 } from "../engine/physics";
+import type { Vec2 } from "../engine/physics";
 import { SpriteAnimator, type SpriteLibrary } from "../engine/tk2d";
-import { Time } from "../engine/time";
 import { AttackTypes } from "../enemy/healthManager";
 import type { FxInstance } from "../render/prefabFx";
 import type { Drawable, View } from "../render/view";
@@ -11,7 +10,7 @@ import { KNIGHT_TREE } from "./charmAssets";
 import type { ParticleGroup, Xform } from "./charmParticles";
 import type { HeroController } from "./heroController";
 import { KNIGHT_Z } from "../engine/audioSources";
-import { ActorStates, CHARMS } from "./states";
+import { CHARMS } from "./states";
 
 type Poly = Vec2[];
 
@@ -983,14 +982,4 @@ export class SpellControl {
       ctx.stroke();
     }
   }
-
-  isCasting() {
-    return this.state !== "Inactive";
-  }
 }
-
-export function polyHitsBox(poly: Poly, b: Box) {
-  return polyOverlapsBox(poly, b);
-}
-
-export { Layer, ActorStates, Time };

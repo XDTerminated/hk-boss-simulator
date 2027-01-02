@@ -153,9 +153,6 @@ export class MMC {
   static constant(v: number) {
     return new MMC(v);
   }
-  get isConstant() {
-    return this.mode === 0;
-  }
   /** t: curve time (0..1), r: the particle's random value for this property. */
   eval(t: number, r: number): number {
     switch (this.mode) {

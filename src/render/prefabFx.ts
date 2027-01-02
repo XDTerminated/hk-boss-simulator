@@ -366,11 +366,12 @@ export class PrefabFx {
 
 const tints = new Map<string, HTMLCanvasElement>();
 /** SpriteRenderer.color multiplies the texture (the few colours these prefabs use are baked once). */
-function tinted(key: string, img: HTMLImageElement, c: number[]): CanvasImageSource {
+export function tinted(key: string, img: HTMLImageElement, c: number[]): CanvasImageSource {
   if (c[0] > 0.999 && c[1] > 0.999 && c[2] > 0.999) return img;
   const id = `${key}|${c.slice(0, 3).map((v) => v.toFixed(3)).join()}`;
   let cv = tints.get(id);
   if (!cv) {
+    if (tints.size > 200) tints.clear(); // (a colour that fades makes one per step)
     cv = document.createElement("canvas");
     cv.width = img.naturalWidth;
     cv.height = img.naturalHeight;

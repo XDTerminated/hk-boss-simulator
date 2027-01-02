@@ -7,6 +7,8 @@ replaces Assembly-CSharp.dll, which can change serialized layouts).
 """
 import os
 import struct
+import subprocess
+import sys
 import UnityPy
 from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
 
@@ -58,6 +60,17 @@ def generator():
                 except Exception:  # noqa: BLE001 - native / non-IL DLLs
                     pass
     return _generator
+
+
+def run_exporter(args, cwd):
+    """Run one exporter. TypeTreeGeneratorAPI now and then crashes the whole process while it loads the game's DLLs,
+    when many run at once; nothing is written by then, so a process killed by a signal is started again."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+    for _ in range(4):
+        p = subprocess.run([sys.executable, *map(str, args)], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8")
+        if 0 <= p.returncode < 0x80000000:  # not a signal, nor a Windows exception code
+            break
+    return p
 
 
 def load(name):

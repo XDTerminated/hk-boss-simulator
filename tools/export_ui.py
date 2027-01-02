@@ -836,7 +836,27 @@ def export_icons(out):
                    "hunterNotes": journal.get("NOTE_FALSEKNIGHT"), "portrait": "icons/journal/false_knight_portrait.png",
                    "listIcon": "icons/journal/false_knight_list_icon.png"}, fh, indent=1, ensure_ascii=False)
     for boss, sprite in (("hornet", "bestiary_hornet"), ("brooding_mawlek", "bestiary_mawlek_f"),
-                         ("mantis_lords", "bestiary_mantis_lords_f")):
+                         ("mantis_lords", "bestiary_mantis_lords_f"), ("moss_charger", "bestiary_mega_moss_charger_f"),
+                         ("soul_master", "bestiary_mage_lord_f"), ("dung_defender", "bestiary__0005_dung-defender"),
+                         ("vengefly_king", "bestiary_big-buzzer_f"), ("soul_warrior", "bestiary_mage_knight_f"),
+                         ("crystal_guardian", "bestiary__0065_mega-beam-miner"), ("enraged_guardian", "bestiary__0065_mega-beam-miner"),
+                         ("broken_vessel", "bestiary_infected_knight_f"), ("lost_kin", "bestiary_infected_knight_f"),
+                         ("collector", "bestiary__0069_collector"), ("watcher_knights", "bestiary_black_knight_f"),
+                         ("uumuu", "bestiary__0073_giant-jellyfish"), ("nosk", "bestiary__0059_mimic-spider"),
+                         ("winged_nosk", "bestiary__0059_mimic-spider"), ("traitor_lord", "bestiary__0061_traitor-lord"),
+                         ("hornet_sentinel", "bestiary_hornet"), ("flukemarm", "bestiary__0057_fluke-mother"),
+                         ("god_tamer", "bestiary_lobster_lancer_f"), ("oblobbles", "bestiary__0063_giant-fat-bee"),
+                         ("hive_knight", "bestiary_hive_knight_f"), ("hollow_knight", "bestiary__0003_hollow-knight"),
+                         ("radiance", "bestiary__0001_radiant_moth"), ("failed_champion", "bestiary_false-knight_f"),
+                         ("soul_tyrant", "bestiary_mage_lord_f"), ("white_defender", "bestiary_White_Defender_full"),
+                         ("grey_prince", "bestiary_mighty_zote_full"), ("grimm", "Bestiary_Grimm_boss"),
+                         ("nightmare_king", "Bestiary_Grimm_Nightmare_boss"), ("xero", "bestiary_ghosts__0001_xero"),
+                         ("gorb", "bestiary_ghosts__0000_brain-slug"), ("elder_hu", "bestiary_ghosts__0002_elderhu"),
+                         ("marmu", "bestiary_ghosts__0005_marmu"), ("no_eyes", "bestiary_ghosts__0006_no-eyes"),
+                         ("markoth", "bestiary_ghosts__0004_markoth"), ("galien", "bestiary_ghosts__0003_galien"),
+                         ("sheo", "bestiary_gg__0007_paintmaster"), ("nailmasters", "bestiary_gg__0006_nailmasters"),
+                         ("sly", "bestiary_gg__0005_sage"), ("pure_vessel", "bestiary_gg__0008_HK_prime"),
+                         ("absolute_radiance", "bestiary__0001_radiant_moth"), ("sisters", "bestiary_mantis_lords_f")):
         save_sprite(sprite, os.path.join(jd, boss + "_portrait.png"))
 
 

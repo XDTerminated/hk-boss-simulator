@@ -16,11 +16,20 @@
     "test:hornet": "tsx tools/boss-test.ts hornet",
     "test:mawlek": "tsx tools/boss-test.ts mawlek",
     "test:lords": "tsx tools/boss-test.ts lords",
+    "test:moss": "tsx tools/boss-test.ts moss",
+    "test:soul": "tsx tools/boss-test.ts soul",
+    "test:dung": "tsx tools/boss-test.ts dung",
+    "test:roster": "tsx tools/roster-test.ts",
+    "test:godhome": "tsx tools/godhome-test.ts",
     "test:charms": "tsx tools/charm-test.ts",
     "test:abilities": "tsx tools/ability-test.ts",
     "test:engine": "tsx tools/engine-test.ts",
     "test:mixer": "tsx tools/mixer-test.ts",
-    "test:hud": "tsx tools/hud-test.ts"
+    "test:hud": "tsx tools/hud-test.ts",
+    "test:death": "tsx tools/death-test.ts",
+    "test:spatial": "tsx tools/audio-spatial-test.ts",
+    "test:all": "tsx tools/all-tests.ts",
+    "test:soak": "tsx tools/soak-test.ts"
   },
   "type": "module",
   "devDependencies": {

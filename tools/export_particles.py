@@ -50,7 +50,7 @@ FSM_DIRS = [os.path.join("..", "public", "extracted", "fsm"), os.path.join("..",
 # Rigidbody2D "particles" (GameObjects, not ParticleSystems) spawned by SpawnRandomObjects / FlingObjects*:
 # rigidbody, collider, sprite art and the small behaviours that drive them
 DEBRIS = ["Particle Rock Small", "Particle Rock Large", "Particle Rock Small Transient", "Particle Rock Tiny Transient",
-          "Particle Rock Tiny Transient Plain", "Spatter Orange", "Geo Small", "Geo Med", "Geo Large",
+          "Particle Rock Tiny Transient Plain", "Spatter Orange", "Spatter White R", "Geo Small", "Geo Med", "Geo Large",
           "Particle Rock Small Shrinker"]
 
 
@@ -359,7 +359,7 @@ class Exporter:
         if not own or not own[1]:
             return out
         wps = self.world_matrix(own[0], own[1])
-        inv = np.linalg.inv(wps)
+        inv = np.linalg.pinv(wps)  # (an object scaled to 0 on one axis has no inverse)
         rot = wps[:3, :3] / np.maximum(np.linalg.norm(wps[:3, :3], axis=0), 1e-9)[None, :]
         for pp in md.get("m_Planes", []):
             tf, po = self.db.resolve(f, pp)

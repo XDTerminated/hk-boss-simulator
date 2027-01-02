@@ -158,6 +158,11 @@ export class Walker {
     this.update();
   }
 
+  /** RecieveGoMessage: a message from the terrain (not while something else holds it still). */
+  receiveGo(facing: number) {
+    if (this.state !== States.Stopped || this.stopReason !== StopReasons.Controlled) this.go_(facing);
+  }
+
   stop(reason: StopReasons) {
     if (!this.started) this.start();
     this.beginStopped(reason);

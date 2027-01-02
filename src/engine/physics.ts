@@ -17,10 +17,12 @@ export const Layer = {
   PLAYER: 9,
   ENEMIES: 11,
   PROJECTILES: 12,
+  HERO_DETECTOR: 13,
   HERO_ATTACK: 17,
   INTERACTIVE_OBJECT: 19,
   HERO_BOX: 20,
   ENEMY_ATTACK: 22,
+  CORPSE: 26,
 } as const;
 
 export const GRAVITY = -60; // Physics2DSettings.m_Gravity.y
@@ -42,6 +44,8 @@ export interface Collider {
   tags?: Set<string>;
   /** DamageHero component / "damages_hero" FSM on this object. */
   damage?: { amount: number; hazardType: number; shadowDashHazard?: boolean; viaFsm?: boolean };
+  /** How many TinkEffects answer the nail (hazards of the room). */
+  tinks?: number;
   /** Disabled colliders are ignored by queries and contacts. */
   enabled?: boolean;
   /** Back-reference to whatever owns this collider (enemy, gate…). */
@@ -71,10 +75,6 @@ export interface RayHit { point: Vec2; distance: number; collider: Collider; nor
 
 export interface ContactEvent { collider: Collider; normal: Vec2 }
 
-export function boxCenter(b: Box): Vec2 {
-  return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
-}
-
 /**
  * Physics2DSettings.m_LayerCollisionMatrix (globalgamemanagers): bit j of row i set = layers i and j interact
  * (contacts and trigger messages). Layer names: 8 Terrain, 9 Player, 11 Enemies, 12 Projectiles, 13 Hero Detector,
@@ -91,12 +91,19 @@ export function layersCollide(a: number, b: number) {
   return ((LAYER_COLLISION_MATRIX[a] >>> b) & 1) === 1;
 }
 
+/** What a body on `layer` bumps into, as a mask. */
+export function collisionMask(layer: number) {
+  return LAYER_COLLISION_MATRIX[layer] | 0;
+}
+
 export function layerMask(...layers: number[]) {
   return layers.reduce((m, l) => m | (1 << l), 0);
 }
 
 export class World {
   colliders: Collider[] = [];
+  /** Ways out through the floor: whoever falls in is put back (Fight). */
+  readonly pits: Box[] = [];
 
   add(c: Collider) {
     this.colliders.push(c);
@@ -248,6 +255,8 @@ export class Body {
   scaleX = 1;
   /** PhysicsMaterial2D friction of this body's collider (0 = FrictionlessSurface, e.g. the Knight). */
   friction = 0;
+  /** Rigidbody2D.linearDamping */
+  drag = 0;
   /** Rigidbody2D.isKinematic: moves only by its velocity, no gravity, no contacts. */
   kinematic = false;
   /** Previous physics position, for Rigidbody2D interpolation when rendering. */
@@ -258,6 +267,8 @@ export class Body {
    * vx/vy are then the centre-of-mass velocity. null = rotation frozen: the axis-aligned box path below.
    */
   rigid: Rigid | null = null;
+  /** Its colliders were swapped since the last step: even a hair of overlap with the ground is resolved first. */
+  reshaped = false;
   private contacts = new Map<Collider, Vec2>();
 
   constructor(public offset: Vec2, public size: Vec2, public edgeRadius = 0, public collideMask = layerMask(Layer.TERRAIN)) {}
@@ -287,6 +298,10 @@ export class Body {
       return NO_CONTACTS;
     }
     this.vy += GRAVITY * this.gravityScale * dt;
+    if (this.drag) {
+      this.vx /= 1 + dt * this.drag;
+      this.vy /= 1 + dt * this.drag;
+    }
 
     const b0 = this.bounds;
     const hx = (b0.x1 - b0.x0) / 2, hy = (b0.y1 - b0.y0) / 2;
@@ -379,27 +394,37 @@ export class Body {
   private depenetrate(world: World, solids: Collider[], hx: number, hy: number, cx: number, cy: number): [number, number] {
     const pen = (b: Box, x: number, y: number) =>
       Math.min(Math.min(x + hx - b.x0, b.x1 - (x - hx)), Math.min(y + hy - b.y0, b.y1 - (y - hy)));
-    const overlapped = solids.filter((sd) => pen(sd.box, cx, cy) > DEPEN_TOL);
+    const tol = this.reshaped ? 1e-6 - SKIN : DEPEN_TOL;
+    this.reshaped = false;
+    const overlapped = solids.filter((sd) => pen(sd.box, cx, cy) > tol);
     if (!overlapped.length) return [cx, cy];
     // (rare: checks every solid in the world, since an exit can land outside this step's broad-phase region)
-    const clear = (x: number, y: number) => {
+    const inTheWay = (x: number, y: number) => {
       for (const o of world.colliders) {
         if (o.isTrigger || o.enabled === false || o.noContact || o.body === this || !(this.collideMask & (1 << o.layer))) continue;
-        if (pen(o.box, x, y) > DEPEN_TOL) return false;
+        if (pen(o.box, x, y) > tol) return o.box;
       }
-      return true;
+      return null;
     };
     const exits: [number, number][] = [];
-    for (const sd of overlapped) {
-      const b = sd.box;
-      exits.push([b.x0 - hx - SKIN, cy], [b.x1 + hx + SKIN, cy], [cx, b.y0 - hy - SKIN], [cx, b.y1 + hy + SKIN]);
+    for (const { box: b } of overlapped) exits.push([b.x0 - hx - SKIN, cy], [b.x1 + hx + SKIN, cy], [cx, b.y0 - hy - SKIN], [cx, b.y1 + hy + SKIN]);
+    // a wall made of several colliders, one behind the other: on through the next one
+    for (let i = 0, n = exits.length; i < n; i++) {
+      let [x, y] = exits[i];
+      for (let k = 0; k < 6; k++) {
+        const b = inTheWay(x, y);
+        if (!b) break;
+        if (x !== cx) x = x < cx ? Math.min(x, b.x0 - hx - SKIN) : Math.max(x, b.x1 + hx + SKIN);
+        else y = y < cy ? Math.min(y, b.y0 - hy - SKIN) : Math.max(y, b.y1 + hy + SKIN);
+      }
+      if (x !== exits[i][0] || y !== exits[i][1]) exits.push([x, y]);
     }
     if (overlapped.length > 1) {
       const across = exits.filter((e) => e[1] === cy), along = exits.filter((e) => e[0] === cx);
       for (const h of across) for (const v of along) exits.push([h[0], v[1]]);
     }
     exits.sort((e1, e2) => Math.abs(e1[0] - cx) + Math.abs(e1[1] - cy) - (Math.abs(e2[0] - cx) + Math.abs(e2[1] - cy)));
-    const best = exits.find(([x, y]) => clear(x, y));
+    const best = exits.find(([x, y]) => !inTheWay(x, y));
     if (best) return best;
     return [cx, Math.max(...overlapped.map((sd) => sd.box.y1)) + hy + SKIN];
   }

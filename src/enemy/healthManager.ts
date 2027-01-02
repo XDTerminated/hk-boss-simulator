@@ -153,10 +153,10 @@ export class HealthManager {
   }
 
   /** GameObject tagged "Spell Vulnerable": spells and Sharp Shadow ignore its invincibility. */
-  spellVulnerable = false;
+  spellVulnerable = () => false;
 
   IsBlockingByDirection(dir: number, type: AttackTypes) {
-    if ((type === AttackTypes.Spell || type === AttackTypes.SharpShadow) && this.spellVulnerable) return false;
+    if ((type === AttackTypes.Spell || type === AttackTypes.SharpShadow) && this.spellVulnerable()) return false;
     if (!this.invincible) return false;
     const d = this.invincibleFromDirection;
     if (d === 0) return true;

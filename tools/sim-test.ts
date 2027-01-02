@@ -2,35 +2,17 @@
 // usage: npx tsx tools/sim-test.ts
 import { readFileSync } from "node:fs";
 import { CoroutineRunner, type Coroutine } from "../src/engine/coroutine";
-import { ACTIONS, type ActionName, PlayerAction } from "../src/engine/input";
+import { type ActionName } from "../src/engine/input";
 import { FIXED_DT, Layer, polyOverlapsBox, World } from "../src/engine/physics";
 import { SpriteLibrary } from "../src/engine/tk2d";
 import { Time } from "../src/engine/time";
 import { HeroController } from "../src/hero/heroController";
 import { CHARMS } from "../src/hero/states";
+import { FakeInput } from "./headless";
 
 const anim = JSON.parse(readFileSync("public/extracted/knight/anim.json", "utf8"));
 const clips = new Map(Object.entries<any>(anim.clips).map(([name, c]) => [name, { name, ...c }]));
 const lib = new SpriteLibrary(anim.ppu, [], anim.frames, clips);
-
-class FakeInput {
-  actions = {} as Record<ActionName, PlayerAction>;
-  moveX = 0;
-  moveY = 0;
-  held = new Set<ActionName>();
-  constructor() {
-    for (const { name: k } of ACTIONS) this.actions[k] = new PlayerAction(k === "up" || k === "down" ? 0.5 : 0.3);
-  }
-  update() {
-    for (const [k, a] of Object.entries(this.actions)) a.commit(this.held.has(k as ActionName) ? 1 : 0);
-    const x = (this.held.has("right") ? 1 : 0) - (this.held.has("left") ? 1 : 0);
-    const y = (this.held.has("up") ? 1 : 0) - (this.held.has("down") ? 1 : 0);
-    const m = Math.hypot(x, y);
-    const t = m ? Math.min(1, Math.max(0, (m - 0.15) / 0.8)) / m : 0;
-    this.moveX = x * t;
-    this.moveY = y * t;
-  }
-}
 
 /** Same geometry as the training room (src/game/room.ts). */
 function buildRoom() {

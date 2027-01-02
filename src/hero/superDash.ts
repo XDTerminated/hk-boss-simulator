@@ -421,6 +421,11 @@ export class SuperDash {
     this.go("Dashing");
   }
 
+  /** HeroController.CancelSuperDash ("SLOPE CANCEL"). */
+  slopeCancel() {
+    if (this.state === "Dashing" || this.state === "Cancelable") this.airCancel();
+  }
+
   private airCancel() {
     const h = this.hero;
     this.go("Air Cancel");

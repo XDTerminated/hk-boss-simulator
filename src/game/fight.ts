@@ -50,6 +50,8 @@ export interface Enemy {
   isBoss?: boolean;
   /** Colliders the nail/spells can hit (layer 11). */
   hurtColliders(): Collider[];
+  /** An event from the Knight's FSMs to every FSM of the scene. */
+  broadcast?(event: string): void;
   /** Colliders that damage the hero. */
   damageColliders(): Collider[];
   /** Colliders on layers 12, 17 and 22 the Dreamshield meets, harmful to the Knight or not (default: damageColliders). */
@@ -85,6 +87,8 @@ export interface Arena {
   /** The nail met a hazard (TinkEffect): where it was and which way it swung. */
   hazardTink?(c: Collider, at: Vec2, direction: number): void;
   hazardRespawn?: { x: number; y: number; faceRight: boolean };
+  /** HazardRespawnTrigger: walking into `box` makes `to` the place to come back to. */
+  respawnTriggers?: { box: Box; once: boolean; to: { x: number; y: number; faceRight: boolean } }[];
 }
 
 export interface DebugOptions {
@@ -151,11 +155,12 @@ export class Fight {
   private outCtx: CanvasRenderingContext2D;
 
   private acc = 0;
-  private stepFrames = 0;
   private timeSlowedCount = 0;
   /** CameraParent "CameraShake" FSM. */
   readonly shake = new CameraShake();
   private hazardContacts = new Set<string>();
+  /** HazardRespawnTriggers the Knight is in (or has used up). */
+  private readonly inRespawn = new Set<object>();
   private slashHits = new Map<NailSlash, Set<Collider>>();
   private trace: { x: number; y: number; kind: string }[] = [];
   private fps = 60;
@@ -251,6 +256,9 @@ export class Fight {
     return out;
   }
 
+  /** How much closer the boss's FSMs have moved the camera. */
+  cameraZoom = 0;
+
   /** Spell, nail art and charm hit boxes of this physics step. */
   stepHits: SpellHitEvent[] = [];
 
@@ -332,6 +340,7 @@ export class Fight {
     }
     if (e === "landHard") this.shake.event("AverageShake"); // HardLandEffect.OnEnable
     if (e === "quakeCam") this.camera.setQuake(data as boolean); // CameraTarget.SetQuake
+    if (e === "quakeCam") for (const n of this.enemies) n.broadcast?.(data ? "QUAKE FALL START" : "QUAKE FALL END"); // Spell Control, BroadcastAll
     if (e === "shake") this.shake.event(data as string);
     if (e === "artCharged") this.knightFx.nailArtFlash();
     if (e === "death") this.heroDied();
@@ -396,13 +405,15 @@ export class Fight {
 
   /** HeroController.DieFromHazard(SPIKES) with GameManager.PlayerDeadFromHazard and HazardRespawn. */
   private *PlayerDeadFromHazard(): Coroutine {
-    const h = this.hero, at = this.arena.hazardRespawn ?? { x: this.arena.spawn.x, y: this.arena.spawn.groundY + 2, faceRight: this.arena.spawn.faceRight };
-    const anim = new SpriteAnimator(this.lib, "Spike Death Antic");
+    const h = this.hero, at = this.respawnPoint;
+    const spikes = h.hazardKind === 2;
+    const anim = new SpriteAnimator(this.lib, h.hazardKind === 3 ? "Acid Death" : "Spike Death Antic");
     const body = (this.spikeDeath = { anim, x: h.body.x, y: h.body.y, vx: 0, vy: 0, g: 0, sx: h.body.scaleX });
     this.sfx("hero_damage", 1, 1, { x: body.x, y: body.y, z: KNIGHT_Z });
     this.freezeMomentType(1);
     this.shake.event("AverageShake");
     this.co.start((function* (): Coroutine {
+      if (!spikes) return;
       yield* waitSeconds(0.3);
       anim.play("Spike Death");
       const a = ((80 + Math.random() * 20) * Math.PI) / 180;
@@ -481,10 +492,6 @@ export class Fight {
 
   // ---- frame loop
 
-  stepFrame() {
-    this.stepFrames++;
-  }
-
   frame(realDt: number) {
     this.fpsAcc.t += realDt;
     this.fpsAcc.n++;
@@ -492,16 +499,11 @@ export class Fight {
       this.fps = this.fpsAcc.n / this.fpsAcc.t;
       this.fpsAcc = { t: 0, n: 0 };
     }
-    let unscaled = Math.min(realDt, MAX_DT);
     if (this.debug.paused) {
-      if (this.stepFrames <= 0) {
-        this.render();
-        return;
-      }
-      this.stepFrames--;
-      unscaled = 1 / 60;
+      this.render();
+      return;
     }
-    this.simulate(unscaled * this.debug.timeScale);
+    this.simulate(Math.min(realDt, MAX_DT) * this.debug.timeScale);
     this.render();
   }
 
@@ -593,6 +595,22 @@ export class Fight {
     this.updateListener(dt);
   }
 
+  /** Where a hazard, or a fall out of the room, puts the Knight. */
+  private get respawnPoint() {
+    const s = this.arena.spawn;
+    return this.arena.hazardRespawn ?? { x: s.x, y: s.groundY + 2, faceRight: s.faceRight };
+  }
+
+  /** The game would load the room below. */
+  private keepInRoom() {
+    const b = this.hero.body, { x0, y0, x1, y1 } = b.bounds;
+    if (b.y > this.arena.bounds.y0 - 6 && !this.world.pits.some((p) => x0 < p.x1 && x1 > p.x0 && y0 < p.y1 && y1 > p.y0)) return;
+    const at = this.respawnPoint;
+    b.x = b.prevX = at.x;
+    b.y = b.prevY = at.y;
+    b.vx = b.vy = 0;
+  }
+
   private fixedStep() {
     const hero = this.hero;
     hero.fixedUpdate();
@@ -603,6 +621,7 @@ export class Fight {
     for (const e of this.enemies) e.fixedUpdate?.();
     this.heroDeath?.fixedUpdate();
     hero.physicsStep();
+    this.keepInRoom();
     if (hero.spells) {
       hero.spells.afterPhysics();
       hero.spells.stepProjectiles(FIXED_DT, (x, y, dx, reach) => {
@@ -660,7 +679,7 @@ export class Fight {
     const touching = new Set<string>();
     for (const c of this.arena.hazards ?? []) {
       const meet = (key: string, at: Vec2, direction: number) => {
-        const k = `${key} ${c.box.x0}`;
+        const k = `${key} ${c.name}`;
         touching.add(k);
         if (!this.hazardContacts.has(k)) this.arena.hazardTink?.(c, at, direction);
       };
@@ -689,6 +708,15 @@ export class Fight {
           else e.health?.Hit(hit);
         }
       }
+    }
+
+    const body = hero.body.bounds;
+    for (const t of this.arena.respawnTriggers ?? []) {
+      const { x0, y0, x1, y1 } = t.box, inside = body.x0 < x1 && body.x1 > x0 && body.y0 < y1 && body.y1 > y0;
+      if (inside && !this.inRespawn.has(t)) {
+        this.arena.hazardRespawn = t.to;
+        this.inRespawn.add(t);
+      } else if (!inside && !t.once) this.inRespawn.delete(t);
     }
 
     // HeroBox vs damagers
@@ -770,7 +798,7 @@ export class Fight {
     this.camera.lateUpdate(dt, this.heroCam());
     this.view.x = this.camera.x;
     this.view.y = this.camera.y;
-    this.view.dist = CAM_DIST - (this.hero.spells?.zoom ?? 0);
+    this.view.dist = CAM_DIST - (this.hero.spells?.zoom ?? 0) - this.cameraZoom;
   }
 
   private render() {
@@ -878,8 +906,8 @@ export class Fight {
     const flash = hero.flash.fx;
     // Die(): renderer.enabled = false (Hero Death draws the corpse instead)
     const sd = this.spikeDeath;
-    if (sd) this.lib.draw(v.ctx, sd.anim.spriteFrame, sd.x, sd.y, sd.sx * KNIGHT_BODY.spriteScaleX, 1, 1, {});
-    if (!hero.cState.dead && !hero.cState.hazardDeath) {
+    if (sd && hero.hazardKind !== 5) this.lib.draw(v.ctx, sd.anim.spriteFrame, sd.x, sd.y, sd.sx * KNIGHT_BODY.spriteScaleX, 1, 1, {});
+    if (!hero.cState.dead && !hero.cState.hazardDeath && !hero.hidden) {
       this.lib.draw(v.ctx, hero.animCtrl.animator.spriteFrame, hx, hy, hero.body.scaleX * KNIGHT_BODY.spriteScaleX, 1, 1, {
         color: hero.spriteColor,
         flash,
@@ -904,10 +932,10 @@ export class Fight {
     view.setDepth(0);
     const lw = 1.5 / view.ppu;
     ctx.lineWidth = lw;
-    // terrain
+    // what the Knight bumps into
     ctx.strokeStyle = "rgba(80,200,255,0.6)";
     for (const c of this.world.colliders) {
-      if (c.layer !== Layer.TERRAIN || c.enabled === false) continue;
+      if (c.isTrigger || c.noContact || c.enabled === false || !(hero.body.collideMask & (1 << c.layer))) continue;
       ctx.strokeRect(c.box.x0, c.box.y0, c.box.x1 - c.box.x0, c.box.y1 - c.box.y0);
     }
     // trail

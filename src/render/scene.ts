@@ -1,6 +1,7 @@
 import { assetUrl, HEADLESS, loadImage } from "../engine/assets";
 // Loads a scene exported by tools/export_scene.py: collision → World, sprites → Drawables.
-import { type Box, type Collider, Layer, World } from "../engine/physics";
+import { type Box, type Collider, Layer, type Vec2, World } from "../engine/physics";
+import { convexParts } from "../engine/rigid";
 import { CAM_DIST, type Drawable, type View } from "./view";
 
 interface SceneFrame { s: number; x: number; y: number; w: number; h: number; ox: number; oy: number; ppu: number; n: string }
@@ -12,6 +13,8 @@ interface SceneMaterial { name: string; shader: string; colors?: Record<string, 
 interface SceneCollider {
   type: string; name: string; path: string; layer: number; components: string[];
   points?: number[][]; paths?: number[][][]; aabb?: number[]; rect?: number[]; battleGate?: boolean;
+  /** DamageHero on the same object. */
+  damage?: { amount: number; hazardType: number; shadowDashHazard: boolean };
   /** PhysicsMaterial2D friction (0 when the collider has no material) */
   friction?: number;
 }
@@ -20,9 +23,13 @@ export interface SceneData {
   scene: string;
   bounds: { x: number; y: number; w: number; h: number };
   sortingLayers: { index: number; name: string; id: number }[];
+  /** What the Knight bumps into, and every other collider. */
   colliders: SceneCollider[];
+  triggers?: SceneCollider[];
   markers: Record<string, unknown> & {
-    cameraLocks?: { name: string; path?: string; box: { rect: number[] }; params: Record<string, number> }[];
+    cameraLocks?: { name: string; path?: string; active?: boolean; box: { rect: number[] }; params: Record<string, number> }[];
+    transitions?: { name: string; active: boolean; pos: number[]; box: { rect: number[] } | null; params: Record<string, number>; respawnMarker?: { pos: number[] } | null }[];
+    hazardRespawns?: { box: { rect: number[] } | null; once: boolean; at: number[]; faceRight: boolean }[];
     battleGates?: { name: string; pos: number[]; box: { rect: number[] } }[];
   };
   materials: SceneMaterial[];
@@ -53,6 +60,7 @@ export class Scene {
 
   private constructor(readonly data: SceneData, private sheets: HTMLImageElement[], opts: SceneOptions) {
     this.buildColliders(opts);
+    this.closeExits();
     this.buildSprites(opts);
   }
 
@@ -94,12 +102,23 @@ export class Scene {
     }));
   }
 
+  /** The ways out (TransitionPoint) lead nowhere here: a wall beside or above, and a fall sends the Knight back (Fight). */
+  private closeExits() {
+    for (const t of this.data.markers.transitions ?? []) {
+      if (!t.active || !t.box || t.params.isADoor) continue;
+      const [x, y, w, h] = t.box.rect, side = t.name.replace(/\d+$/, ""), box = { x0: x, y0: y, x1: x + w, y1: y + h };
+      if (side === "bot") this.world.pits.push(box);
+      else this.world.add({ name: `exit ${t.name}`, box, layer: Layer.HERO_DETECTOR, friction: 0 });
+    }
+  }
+
   private buildColliders(opts: SceneOptions) {
     for (const c of this.data.colliders) {
       if (opts.skipCollider?.(c.name, c.path)) continue;
-      const tags = new Set(c.components.filter((n) => ["NonSlider", "SteepSlope", "NonBouncer", "NoHardLanding", "NonThunker"].includes(n)));
+      const tags = new Set(c.components.filter((n) => ["NonSlider", "Roof", "SteepSlope", "NonBouncer", "NoHardLanding", "NonThunker"].includes(n)));
+      if (tags.has("Roof")) tags.add("NonSlider"); // class Roof : NonSlider
       const add = (box: Box) => {
-        const col: Collider = { name: c.name, box, layer: c.layer === Layer.TERRAIN ? Layer.TERRAIN : c.layer, tags: tags.size ? tags : undefined, friction: c.friction ?? 0 };
+        const col: Collider = { name: c.name, box, layer: c.layer, tags: tags.size ? tags : undefined, friction: c.friction ?? 0 };
         this.world.add(col);
         let list = this.byPath.get(c.path);
         if (!list) this.byPath.set(c.path, (list = []));
@@ -136,9 +155,14 @@ export class Scene {
         this.named.set(c.name, add({ x0, y0, x1, y1 }));
       }
     }
-    // Every collider the hero touches in the arena is treated as terrain (layer 8 semantics).
-    for (const col of this.world.colliders) col.layer = Layer.TERRAIN;
   }
+
+  /**
+   * The "unmasker" FSM on a veil the Knight starts inside of (GG_Hollow_Knight's white_scene_glow): once he is in
+   * position iTweenFadeTo takes it and its children to alpha 0, linearly, over the FSM's Fade Time.
+   */
+  unmask: Record<string, number> = {};
+  clock = 0;
 
   private buildSprites(opts: SceneOptions) {
     const layerOrder = new Map(this.data.sortingLayers.map((l, i) => [l.index ?? i, i]));
@@ -149,7 +173,8 @@ export class Scene {
       const mat = s.material != null ? this.data.materials[s.material] : undefined;
       const shader = mat?.shader ?? "";
       const blend: GlobalCompositeOperation =
-        shader.includes("LinearDodge") || shader.includes("Additive") ? "lighter" : shader.includes("Screen") ? "screen" : "source-over";
+        shader.includes("LinearDodge") || shader.includes("Additive") ? "lighter" : shader.includes("Screen") ? "screen" : shader.includes("BlendModes/Overlay") ? "overlay" : "source-over";
+      if (shader === "Sprites/Default Mix Channels") continue; // "Vignette Cutout Ultrawide": only covers what lies beyond a 16:9 picture
       const mc = mat?.colors?._Color ?? [1, 1, 1, 1];
       const color = [s.color[0] * mc[0], s.color[1] * mc[1], s.color[2] * mc[2], s.color[3] * mc[3]];
       // world-space AABB of the sprite quad for culling
@@ -174,7 +199,7 @@ export class Scene {
       const fa = 1 / fr.ppu, fd = -1 / fr.ppu;
       const pa = ma * fa, pb = mb * fa, pc = mc2 * fd, pd = md * fd;
       const pe = ma * fr.ox + mc2 * fr.oy + me, pf = mb * fr.ox + md * fr.oy + mf;
-      const alpha = color[3];
+      const fullAlpha = color[3], veil = s.path.split("/")[0];
       const z = s.z;
       const tiles = !!s.tiles;
       this.drawables.push({
@@ -187,6 +212,9 @@ export class Scene {
           if (k <= 0.3 / CAM_DIST) return; // behind the near clip plane
           const hw = (v.viewWidth / 2) * k, hh = (v.viewHeight / 2) * k, vx = v.x + v.shakeX, vy = v.y + v.shakeY;
           if (bx1 < vx - hw || bx0 > vx + hw || by1 < vy - hh || by0 > vy + hh) return;
+          const fade = this.unmask[veil];
+          const alpha = fade ? fullAlpha * Math.max(0, 1 - this.clock / fade) : fullAlpha;
+          if (alpha <= 0) return;
           const ctx = v.ctx;
           // View.setDepth(z) · P in one setTransform
           const sc = v.ppu / k;
@@ -209,11 +237,43 @@ export class Scene {
   skipLock: ((path: string) => boolean) | null = null;
 
   cameraLocks(): { name: string; box: Box; params: Record<string, number> }[] {
-    const own = (this.data.markers.cameraLocks ?? []).filter((c) => !this.skipLock?.(c.path ?? c.name)).map((c) => {
+    const own = (this.data.markers.cameraLocks ?? []).filter((c) => c.box && c.active !== false && !this.skipLock?.(c.path ?? c.name)).map((c) => {
       const [x, y, w, hh] = c.box.rect;
       return { name: c.name, box: { x0: x, y0: y, x1: x + w, y1: y + hh }, params: c.params };
     });
     return [...own, ...this.merged.flatMap((m) => m.cameraLocks())];
+  }
+
+  /** Spikes, thorns and acid (DamageHero hazard types 2 and up) outside `skip`; a concave outline comes as several convex colliders of one name. */
+  hazards(skip: (path: string) => boolean): Collider[] {
+    const own = (this.data.triggers ?? []).flatMap((c, i) => {
+      if (!c.damage || c.damage.hazardType < 2 || skip(c.path)) return [];
+      const base = {
+        name: `${c.name}#${this.data.scene}${i}`, layer: c.layer, isTrigger: true, damage: c.damage,
+        tags: new Set(c.components.filter((n) => n === "NonBouncer")), tinks: c.components.filter((n) => n === "TinkEffect").length,
+      };
+      if (c.rect) return [{ ...base, box: { x0: c.rect[0], y0: c.rect[1], x1: c.rect[0] + c.rect[2], y1: c.rect[1] + c.rect[3] } }];
+      return (c.paths ?? (c.points ? [c.points] : [])).flatMap((path) => convexParts(path.map(([x, y]) => ({ x, y })))).map((poly) => ({ ...base, poly, box: bounds(poly) }));
+    });
+    return [...own, ...this.merged.flatMap((m) => m.hazards(skip))];
+  }
+
+  /** Godhome's way in: where the Knight appears, and the marker hazards send him back to. */
+  door(): (Vec2 & { respawn: Vec2 }) | null {
+    const t = this.data.markers.transitions?.find((d) => d.name === "door_dreamEnter");
+    if (!t) return null;
+    const [x, y] = t.pos, [rx, ry] = t.respawnMarker?.pos ?? t.pos;
+    return { x, y, respawn: { x: rx, y: ry } };
+  }
+
+  /** HazardRespawnTriggers: where a hazard puts the Knight once he has been through one. */
+  hazardRespawns(): RespawnTrigger[] {
+    const own = (this.data.markers.hazardRespawns ?? []).flatMap((m) => {
+      if (!m.box) return [];
+      const [x, y, w, h] = m.box.rect;
+      return [{ box: { x0: x, y0: y, x1: x + w, y1: y + h }, once: m.once, to: { x: m.at[0], y: m.at[1], faceRight: m.faceRight } }];
+    });
+    return [...own, ...this.merged.flatMap((m) => m.hazardRespawns())];
   }
 
   /**
@@ -222,12 +282,19 @@ export class Scene {
    */
   absorb(other: Scene) {
     for (const c of other.world.colliders) this.world.add(c);
+    this.world.pits.push(...other.world.pits);
     for (const [k, v] of other.named) if (!this.named.has(k)) this.named.set(k, v);
     for (const [k, v] of other.byPath) this.byPath.set(k, [...(this.byPath.get(k) ?? []), ...v]);
     this.drawables.push(...other.drawables);
     this.merged.push(other);
   }
 }
+
+const bounds = (p: { x: number; y: number }[]): Box => ({
+  x0: Math.min(...p.map((q) => q.x)), y0: Math.min(...p.map((q) => q.y)), x1: Math.max(...p.map((q) => q.x)), y1: Math.max(...p.map((q) => q.y)),
+});
+
+export interface RespawnTrigger { box: Box; once: boolean; to: { x: number; y: number; faceRight: boolean } }
 
 export interface SceneOptions {
   skipSprite?(path: string): boolean;

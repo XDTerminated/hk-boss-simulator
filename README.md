@@ -14,6 +14,7 @@ is git-ignored and never distributed, so anyone running this extracts it from th
   invulnerability blink), the full death sequence (Hero Death FSM: collapse, flung nail and shell, Shade, fade), soul gain, focus/heal, Vengeful Spirit and Shade Soul, Desolate Dive and
   Descending Dark, Howling Wraiths and Abyss Shriek.
 - **Abilities:** the three nail arts, Crystal Heart (floor and wall charge) and the Dream Nail (with the bosses' thoughts).
+  Isma's Tear is a choice: with it the Knight swims in acid, without it acid is a hazard. Plain water can always be swum in.
 - **Charms:** all 40, with the game's own effects, companions and sounds.
 - **Gruz Mother**, in her original Crossroads_04 throne room:
   - The real room art with parallax, and the room's real collision.
@@ -30,13 +31,29 @@ is git-ignored and never distributed, so anyone running this extracts it from th
 - **Brooding Mawlek** (Crossroads_09): the wake-up and roar, leaps, acid spit, the corpse and the gates.
 - **Hornet Protector** (Fungus1_04): dashes, needle throw, thread sphere, evades, stuns and her leap away. It is set up
   as a return visit, so her opening speech is skipped.
+- **Massive Moss Charger** (Fungus1_29): asleep until you come close, then burrows, charges and leaps, and its small
+  chargers run off at the end.
+- **Soul Master** (Ruins1_24): both fights, with the false Desolate Dive, the breaking floor and the fall between them. A
+  second attempt skips the long introductions, as in the game.
+- **Dung Defender** (Waterways_05): walk to the middle to wake him. Dung balls can be struck away with the nail, and
+  a Desolate Dive throws him out of the ground.
 - **Mantis Lords** (Fungus2_15): the Challenge prompt (press Up), one Lord and then two at once, the floors that open
   onto spikes, and the bow.
+- **38 more bosses**, run from their own state machines and components, in their own rooms:
+  - Crossroads to the City: Vengefly King, Soul Warrior, Crystal Guardian, Enraged Guardian, Watcher Knights, the Collector.
+  - Further out: Uumuu, Nosk, Broken Vessel, Flukemarm, Traitor Lord, Hornet Sentinel, Hive Knight, God Tamer, Oblobbles.
+  - Warrior dreams: Xero, Gorb, Elder Hu, Marmu, No Eyes, Markoth, Galien.
+  - Dreams and the Troupe: Failed Champion, Soul Tyrant, Lost Kin, White Defender, Grey Prince Zote, Grimm, Nightmare King Grimm.
+  - Endings: the Hollow Knight (cut the four chains to wake him) and the Radiance.
+  - Godhome: Sisters of Battle, Winged Nosk, Oro & Mato, Sheo, Sly, Pure Vessel, Absolute Radiance.
+- **Godhome difficulties:** 44 of the bosses can also be fought as at their Hall of Gods statue: Attuned, Ascended or Radiant.
+  Each uses its Godhome room and health there. Twelve have a harder room from Ascended on, Ascended hits take twice the
+  masks, and on Radiant one hit kills. The Hollow Knight and the Radiance have no statue of their own and stay in their rooms.
 - **Training Room:** a sandbox with dummies to pogo, a wall-jump shaft and a spiky dummy.
 - **Interface:** Hollow Knight–style menus (Trajan Pro and Perpetua fonts, fleurs, cursor, logo).
   - The fight HUD: masks, lifeblood, soul and vessels, geo counter, low-health vignette, and its opening animation.
   - Equipment screen: abilities, nail arts, spells, nail level, masks, vessels, notches, charms.
-  - Boss select, pause menu, and a results screen with retry, equipment, boss select or title.
+  - Boss select with the difficulty, pause menu, and a results screen with retry, equipment, boss select or title.
 - **Controls:** rebindable keyboard and gamepad, saved per browser. Audio volume settings.
 
 ## Setup
@@ -47,7 +64,7 @@ line tools), and downloads its own Python and .NET.
 
 ```sh
 npm install
-npm run setup         # Python packages, audio libraries, game-code decompile, then every asset (about a minute)
+npm run setup         # Python packages, audio libraries, game-code decompile, then every asset (a few minutes, about 1.3 GB)
 npm run dev           # http://localhost:5173
 ```
 
@@ -64,11 +81,14 @@ npm run extract -- --only <step>      # one step
 Steam's default folders on macOS, Windows and Linux; if yours is elsewhere, set `HK_DIR` to the `Hollow Knight`
 folder.
 
-Checks (all but `test:engine` read the extracted assets, and need the dev server running unless noted):
+Checks (they run without a browser or the dev server; all but `test:engine` read the extracted assets):
 
 ```sh
+npm run test:all      # the type check and every test below except test:soak, side by side (under a minute)
+npm run test:soak     # random play against every boss, looking for crashes, stalls and lost objects
+                      # (after --: --seeds N, --from N, ids, id@level or godhome; --one <id> <seed> repeats a run)
 npm run typecheck
-npm run test:engine   # physics, input and camera-shake regressions (no server or assets needed)
+npm run test:engine   # physics, input and camera-shake regressions
 npm test              # Knight movement/damage
 npm run test:spells   # spells/focus
 npm run test:nailarts # nail arts
@@ -78,11 +98,17 @@ npm run test:mixer    # audio mixer snapshots and effects
 npm run test:hud      # soul orb HUD, move effects, enemy geo
 npm run test:gruz     # full Gruz Mother fight, headless
 npm run test:fk       # full False Knight fight (stuns, rages, floor break, death, escape), headless
-npm run test:hornet   # Hornet, Mawlek and Mantis Lords, each from start to victory, headless
+npm run test:hornet   # the other bosses, each from start to victory, headless
 npm run test:mawlek
 npm run test:lords
-npx tsx tools/death-test.ts          # Knight death sequence timing
-npx tsx tools/audio-spatial-test.ts  # positional audio
+npm run test:moss
+npm run test:soul
+npm run test:dung
+npm run test:roster   # the 38 others, each from start to victory (after --: ids, id@level (0 Attuned, 1 Ascended, 2 Radiant),
+                      # or godhome for every Godhome fight)
+npm run test:godhome  # health, damage and rooms of the difficulties, swimming with and without Isma's Tear
+npm run test:death    # Knight death sequence timing
+npm run test:spatial  # positional audio
 ```
 
 ## Controls
@@ -138,11 +164,14 @@ src/engine/   input (rebindable, InControl-style), physics, tk2d animator, corou
 src/hero/     HeroController, animation controller, NailSlash, Spell Control, PlayerData
 src/fsm/      PlayMaker runtime, GameObject model, actions, FsmWorld (bridge into a fight)
 src/enemy/    HealthManager
-src/bosses/   boss registry, the Gruz Mother and False Knight scenes, and kit.ts (builds the other bosses from their exported objects)
+src/bosses/   boss registry, the Gruz Mother and False Knight scenes, kit.ts (builds the other bosses from their exported
+              objects), components.ts (ports of the scripts on those objects), roster.ts (the 38 bosses' settings),
+              godhome.ts (their Godhome rooms)
 src/render/   view/camera, scene renderer, effects
 src/game/     Fight loop, loadout, training room
 src/ui/       app shell, menus, HUD, icons, navigation
-tools/        extraction (UnityPy), FSM decoder/printer, headless tests, screenshot harness
+tools/        extraction (UnityPy), FSM decoder/printer, headless tests (headless.ts is their stand-in for the browser),
+              screenshot harness
 ```
 
 ## Not done yet
@@ -152,16 +181,26 @@ Differences from the game that remain:
 - **Physics:** the Knight and upright bodies use a swept-box solver, and rotating bodies (corpses, staff, rubble) a Box2D
   port ([src/engine/rigid.ts](src/engine/rigid.ts)). Stacked contacts can differ slightly from Box2D.
 - **False Knight's broken west wall:** the sloped underside of its roof is built from 0.06-unit steps.
+- **Soul Warrior:** in the game's files he cancels his teleport every frame while the Knight stands in the right-hand corner.
+  Here he teleports to the open side instead ([src/bosses/soulWarrior.ts](src/bosses/soulWarrior.ts)).
 - **Particles:** Shuriken features that no system in these fights uses (noise, trails, lights) are not simulated.
 - **Audio:** the room reverb is a recorded impulse response of FMOD's own reverb. The music mixer's 10 Hz high-pass is
   left out because it can't be heard.
 - **Room light:** whether the scene's ambient light tints the sprites could not be settled from the files.
 - **Falling barrels:** whether the game's object pool ever reuses a barrel in a changed state is not known.
-- **Not built, because these fights don't reach them:** acid damage, essence, the Hunter's Journal message, and
+- **Not built:** essence, the Hunter's Journal message, and
   entering through a door.
-- **Newer bosses** (Hornet, Mawlek, Mantis Lords): the dust a roar kicks up around the Knight and the white flashes of a
+- **Bosses after False Knight**: the dust a roar kicks up around the Knight and the white flashes of a
   spike death are not shown yet. Their rooms' grass doesn't sway or get cut, water doesn't drip, and the breakable
   scenery (Mawlek's entrance floor, mushrooms, poles) can't be broken.
-- The Godhome (Hall of Gods) versions of the fights.
+- **Soul Master:** the invisible roof over the first arena blocks as a plain rectangle around its real outline.
+- **Conversations** are skipped; where one would ask a question, the answer is yes. Grimm's fight starts after his talk, without
+  the Grimmchild.
+- **Ways out of a room** are closed: a wall at the sides and top, and a fall puts the Knight back where a hazard would.
+- **Grey Prince Zote** killed while he drops through the floor counts as beaten. By the game's files his body then falls
+  forever, and the fight would never end.
+- **Looks:** Sheo's paint stains, rooms that darken during a fight, and the item chest after Grimm are not shown.
+- **Not included:** Pale Lurker, Zote and the Eternal Ordeal, and Godhome's pantheons
+  (with their bindings).
 
 False Knight's west wall can only be broken by a Knight without spells. That is the game's rule, not a gap.

@@ -32,10 +32,6 @@ export class DreamNail {
 
   constructor(private hero: HeroController, private charms: CharmEffects, private spellLib: SpriteLibrary | null) {}
 
-  get hitboxActive() {
-    return this.hitboxT >= 0;
-  }
-
   private go(s: State, clip?: string) {
     this.state = s;
     this.t = 0;

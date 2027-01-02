@@ -1,30 +1,17 @@
-// Headless Gruz Mother fight driven by the game's FSMs. Needs `npm run dev` (assets over HTTP).
+// Headless Gruz Mother fight driven by the game's FSMs.
 // usage: npx tsx tools/gruz-test.ts
-(globalThis as { __ASSET_BASE__?: string }).__ASSET_BASE__ = "http://localhost:5173";
-import { ACTIONS, type ActionName, PlayerAction } from "../src/engine/input";
+import { type ActionName } from "../src/engine/input";
 import { SpriteLibrary } from "../src/engine/tk2d";
 import { gruzMotherEntry } from "../src/bosses/gruzMother";
 import { Fight } from "../src/game/fight";
 import { defaultLoadout } from "../src/game/loadout";
 import type { FsmWorld } from "../src/fsm/fsmWorld";
 import { AttackTypes } from "../src/enemy/healthManager";
-
-class FakeInput {
-  actions = {} as Record<ActionName, PlayerAction>;
-  moveX = 0; moveY = 0; enabled = true; held = new Set<ActionName>();
-  bindings = {} as never;
-  constructor() { for (const a of ACTIONS) this.actions[a.name] = new PlayerAction(a.name === "up" || a.name === "down" ? 0.5 : 0.3); }
-  update() {
-    for (const a of ACTIONS) this.actions[a.name].commit(this.held.has(a.name) ? 1 : 0);
-    this.moveX = (this.held.has("right") ? 1 : 0) - (this.held.has("left") ? 1 : 0);
-    this.moveY = (this.held.has("up") ? 1 : 0) - (this.held.has("down") ? 1 : 0);
-  }
-}
+import { ctx, FakeInput } from "./headless";
 
 const knight = await SpriteLibrary.load("/extracted/knight");
 const arena = await gruzMotherEntry.build({ audio: null, knight });
 const input = new FakeInput();
-const ctx = { canvas: { width: 1600, height: 900 } } as unknown as CanvasRenderingContext2D;
 const fight = new Fight(ctx, arena, input as never, knight, null, defaultLoadout());
 let outcome = "";
 fight.onEnd = (o) => (outcome = o.result);

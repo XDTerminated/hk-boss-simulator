@@ -130,6 +130,8 @@ export class Rigid {
   angle = 0;
   w = 0;
   angularDamping = 0.05;
+  /** Rigidbody2D.freezeRotation: several shapes, but they never turn. */
+  frozen = false;
   mass = 1;
   invMass = 1;
   /** rotational inertia about the centre of mass */
@@ -195,7 +197,7 @@ export class Rigid {
       cx = cy = 0;
       this.I = 0;
     }
-    this.invI = this.I > 0 ? 1 / this.I : 0;
+    this.invI = this.I > 0 && !this.frozen ? 1 / this.I : 0;
     this.lcx = cx;
     this.lcy = cy;
     const newC = this.worldCenter(host);
@@ -209,6 +211,10 @@ export class Rigid {
   worldCenter(host: { x: number; y: number }): Vec2 {
     const c = Math.cos(this.angle), s = Math.sin(this.angle);
     return { x: host.x + c * this.lcx - s * this.lcy, y: host.y + s * this.lcx + c * this.lcy };
+  }
+
+  get empty() {
+    return !this.shapes.length;
   }
 
   wake() {

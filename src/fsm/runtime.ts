@@ -1,5 +1,6 @@
 // PlayMaker runtime: a port of HutongGames.PlayMaker.Fsm / FsmState execution semantics
 // (reference/decompiled/playmaker/HutongGames.PlayMaker/Fsm.cs, FsmState.cs).
+import type { ContactEvent } from "../engine/physics";
 import { Time } from "../engine/time";
 import type { GO, SceneGraph } from "./gameObject";
 import type { ActionData, EventTargetParam, FsmData, FsmParam, ObjRef, OwnerDefault, StateData } from "./types";
@@ -241,6 +242,8 @@ export class Fsm {
   readonly states = new Map<string, FsmStateRt>();
   readonly vars = new Map<string, FsmVar>();
   activeState: FsmStateRt | null = null;
+  /** Fsm.PreviousActiveState */
+  previousState: FsmStateRt | null = null;
   private activeStateEntered = false;
   private switchToState: FsmStateRt | null = null;
   started = false;
@@ -248,6 +251,8 @@ export class Fsm {
   /** PlayMakerFixedUpdate proxy present. */
   handleFixedUpdate = true;
   private delayed: DelayedEvent[] = [];
+  /** Fsm.Collision2DInfo */
+  collision: ContactEvent | null = null;
 
   constructor(readonly go: GO, readonly data: FsmData, readonly graph: SceneGraph, readonly globals: GlobalVars, overrides?: Record<string, unknown>) {
     this.name = data.name;
@@ -324,9 +329,13 @@ export class Fsm {
     execStack.pop();
   }
 
+  /** PlayMakerFSM.Start, for one that hasn't run yet. */
+  startNew() {
+    if (this.active && !this.started) this.start();
+  }
+
   update() {
-    if (!this.active) return;
-    if (!this.started) this.start();
+    if (!this.active || !this.started) return;
     execStack.push(this);
     this.updateDelayedEvents();
     if (this.activeState && this.activeStateEntered) {
@@ -480,6 +489,29 @@ export class Fsm {
     if (s) this.switchState(s);
   }
 
+  /** Fsm.GotoPreviousState */
+  gotoPreviousState() {
+    if (this.previousState) this.switchState(this.previousState);
+  }
+
+  /** Fsm.Stop: with RestartOnEnable the state is left; it runs nothing until it is enabled again. */
+  stop() {
+    if (this.data.restartOnEnable === false) return;
+    execStack.push(this);
+    if (this.activeState && this.activeStateEntered) this.exitState(this.activeState);
+    this.activeState = null;
+    this.activeStateEntered = false;
+    execStack.pop();
+  }
+
+  /** PlayMakerFSM.enabled */
+  setEnabled(on: boolean) {
+    if (on === this.enabled) return;
+    if (!on) this.onDisable();
+    this.enabled = on;
+    if (on && this.go.activeInHierarchy) this.onEnable();
+  }
+
   private switchState(to: FsmStateRt) {
     if (this.activeState && this.activeStateEntered) this.exitState(this.activeState);
     this.activeState = to;
@@ -498,6 +530,7 @@ export class Fsm {
   }
 
   private exitState(s: FsmStateRt) {
+    this.previousState = s;
     s.onExit();
     this.delayed = [];
   }

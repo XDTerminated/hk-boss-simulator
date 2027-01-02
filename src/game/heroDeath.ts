@@ -77,11 +77,6 @@ export function preloadHeroDeath(): Promise<void> {
   return loading;
 }
 
-/** Which death art is loaded (tools/tests). */
-export function heroDeathArt() {
-  return { shade: !!assets.shade, sprites: Object.keys(assets.sprites) };
-}
-
 /** Unity Sprite centred on its pivot; +y-up world context. */
 function drawSprite(ctx: CanvasRenderingContext2D, s: Img | undefined, x: number, y: number, sx: number, sy: number, rot = 0, alpha = 1) {
   if (!s || alpha <= 0) return;

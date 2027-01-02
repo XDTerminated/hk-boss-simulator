@@ -31,11 +31,12 @@ ROOTS = {
     "Jump Effects": 4137, "Soft Land Effect": 4092, "Hard Land Effect": 4666, "Dash Effect": 6954, "Dash Burst": 5116,
     "Shadow Burst": 7760, "Shadow Burst Down": 7369, "Shadow Ring": 7524, "Shadow Recharge": 5449, "Double J Wings": 4011,
     "White Flash DJ": 4989, "Wall Puff": 4544, "Soul Burst": 4371, "Damage Effect": 7724, "Focus Effects": 6674, "Spells": 7298,
-    "Fireball Hit": 6360, "Sharp Shadow Impact": 4817, "Hit Flash Orange": 6978, "Splat Explode Blue": 7029, "Blue Flash": 4524,
+    "Fireball Hit": 6360, "Sharp Shadow Impact": 4817, "Hit Flash Orange": 6978, "Hit Flash Black": 6977, "Splat Explode Blue": 7029, "Blue Flash": 4524,
     "Fireball Top": 5396, "Fireball2 Top": 7224, "Fireball": 5757, "Fireball2 Spiral": 4942, "White Flash R": 5267,
     "Strike Nail R": 7281, "Slash Impact R": 4006, "Block Hit": 4956, "Geo Get": 7875, "Slash Effect GhostDark1": 4359, "double health hit": 6473, "Roar Wave Emitter Scream": 5709,
 }
 ROOTS = {k: ("resources.assets", v) for k, v in ROOTS.items()}
+ROOTS["Strike Nail"] = ("sharedassets6.assets", 508)
 ROOTS["Death Explode Boss"] = ("sharedassets32.assets", 234)
 # tk2dSpriteAnimation library -> exported folder (tools/setup_assets.py TK2D)
 LIBS = {20600: "knight", 23263: "spells", 23262: "effects/fireball", 21298: "effects/hit", 23373: "effects/dust",

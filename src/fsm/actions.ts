@@ -1,5 +1,5 @@
 // PlayMaker / Hollow Knight FSM actions, ported from reference/decompiled/actions/*.cs.
-// Only what the implemented fights use; unknown actions log once and finish immediately.
+// What the bosses added later need on top is in bossActions.ts; an unknown action logs once and finishes immediately.
 import { type ContactEvent, FIXED_DT, type Vec2 } from "../engine/physics";
 import { Time } from "../engine/time";
 import type { AttackTypes, HitInstance } from "../enemy/healthManager";
@@ -9,11 +9,11 @@ import { AlertRange, LineOfSightDetector, StopReasons, type Walker } from "./wal
 import type { FsmParam, EventTargetParam, ObjRef } from "./types";
 
 const D2R = Math.PI / 180;
-const rand = (a: number, b: number) => a + Math.random() * (b - a);
-const host = (a: Action) => a.fsm.graph.host;
+export const rand = (a: number, b: number) => a + Math.random() * (b - a);
+export const host = (a: Action) => a.fsm.graph.host;
 
 /** Base for actions with an optional everyFrame flag. */
-abstract class EveryFrame extends Action {
+export abstract class EveryFrame extends Action {
   get everyFrame() {
     return !!this.raw<boolean>("everyFrame");
   }
@@ -152,21 +152,25 @@ registerAction("SetGameObject", class extends EveryFrame {
   }
 });
 
-registerAction("EaseFloat", class extends Action {
+/** EaseFsmAction with its EaseFloat and EaseColor subclasses: 1 or 4 channels. */
+abstract class EaseAction extends Action {
+  abstract readonly variable: string;
+  abstract read(name: string): number[];
+  abstract write(v: number[]): void;
   private t = 0;
   private delay = 0;
   private running = false;
   private finishNext = false;
   /** EaseFloat.OnEnter keeps them: fromValue is often the eased variable itself. */
-  private from = 0;
-  private to = 0;
+  private from: number[] = [];
+  private to: number[] = [];
   onEnter() {
-    this.from = this.get<number>("fromValue");
-    this.to = this.get<number>("toValue");
+    this.from = this.read("fromValue");
+    this.to = this.read("toValue");
     this.t = 0;
     this.delay = this.get<number>("delay", 0) ?? 0;
     this.running = this.finishNext = false;
-    this.set("floatVariable", this.get("fromValue"));
+    this.write(this.from);
   }
   onUpdate() {
     // EaseFsmAction.OnUpdate: the delay is counted down to below 0 (at least one Update) before the ease starts
@@ -185,11 +189,33 @@ registerAction("EaseFloat", class extends Action {
     }
     const dur = this.get<number>("time");
     this.t += this.raw<boolean>("realTime") ? Time.unscaledDeltaTime : Time.deltaTime;
-    const k = Math.min(1, this.t / dur);
-    const { from, to } = this;
-    const e = this.raw<boolean>("reverse") ? 1 - k : k; // easeType 21 = linear (only one used so far)
-    this.set("floatVariable", from + (to - from) * e);
+    const k = dur > 0 ? Math.min(1, this.t / dur) : 1;
+    const label = (this.params.easeType as { label?: string } | undefined)?.label ?? "linear";
+    const e = (EASE[label] ?? EASE.linear)(this.get<boolean>("reverse", false) ? 1 - k : k);
+    this.write(this.from.map((f, i) => f + (this.to[i] - f) * e));
     if (k >= 1) this.finishNext = true;
+  }
+}
+
+registerAction("EaseFloat", class extends EaseAction {
+  readonly variable = "floatVariable";
+  read(name: string) {
+    return [this.get<number>(name)];
+  }
+  write(v: number[]) {
+    this.set(this.variable, v[0]);
+  }
+});
+
+interface Rgba { r: number; g: number; b: number; a: number }
+registerAction("EaseColor", class extends EaseAction {
+  readonly variable = "colorVariable";
+  read(name: string) {
+    const c = this.get<Rgba>(name);
+    return [c.r, c.g, c.b, c.a];
+  }
+  write([r, g, b, a]: number[]) {
+    this.set(this.variable, { r, g, b, a });
   }
 });
 
@@ -226,7 +252,7 @@ registerAction("NextFrameEvent", class extends Action {
 
 registerAction("GGCheckIfBossScene", class extends Action {
   onEnter() {
-    this.event(host(this).isBossScene ? this.ev("bossSceneEvent") : this.ev("regularSceneEvent"));
+    this.event(host(this).bossLevel !== null ? this.ev("bossSceneEvent") : this.ev("regularSceneEvent"));
     this.finish();
   }
 });
@@ -346,21 +372,7 @@ registerAction("SetParent", class extends Action {
     const go = this.ownerTarget();
     const parent = this.goParam("parent");
     if (go && go.parent !== parent) {
-      // Transform.parent = x keeps the world position and scale
-      const x = go.x, y = go.y, sx = go.worldScaleX * (go.ry === 180 ? -1 : 1), sy = go.worldScaleY, rot = go.worldRot;
-      if (go.parent) go.parent.children = go.parent.children.filter((c) => c !== go);
-      go.parent = null;
-      if (parent) {
-        parent.addChild(go);
-        go.sx = sx / parent.worldScaleX;
-        go.sy = sy / parent.worldScaleY;
-        go.rot = rot - parent.worldRot;
-      } else {
-        go.sx = sx;
-        go.sy = sy;
-        go.rot = rot;
-      }
-      go.setPosition(x, y);
+      go.setParent(parent);
       if (this.get<boolean>("resetLocalPosition", false)) go.lx = go.ly = 0;
       if (this.get<boolean>("resetLocalRotation", false)) go.rot = 0;
       go.syncBodyShape();
@@ -416,7 +428,7 @@ registerAction("DestroySelf", class extends Action {
   }
 });
 
-const setFsmVar = (name: string) =>
+export const setFsmVar = (name: string) =>
   registerAction(name, class extends EveryFrame {
     tick() {
       const go = this.ownerTarget();
@@ -442,9 +454,8 @@ registerAction("GetPosition", class extends EveryFrame {
   tick() {
     const go = this.ownerTarget();
     if (!go) return;
-    // Space.Self: localPosition (root objects and rigidbodies: the world position)
-    const local = this.raw<number>("space") === 1 && go.parent && !go.body;
-    const x = local ? go.lx : go.x, y = local ? go.ly : go.y, z = local ? go.lz : go.z;
+    const local = this.raw<number>("space") === 1;
+    const { x, y } = local ? go.localPosition : go, z = local ? go.lz : go.z;
     this.set("vector", { x, y, z });
     this.set("x", x);
     this.set("y", y);
@@ -456,12 +467,12 @@ registerAction("SetPosition", class extends EveryFrame {
   tick() {
     const go = this.ownerTarget();
     if (!go) return;
-    const local = this.raw<number>("space") === 1 && !!go.parent && !go.body;
-    const cx = local ? go.lx : go.x, cy = local ? go.ly : go.y;
+    const local = this.raw<number>("space") === 1;
+    const { x: cx, y: cy } = local ? go.localPosition : go;
     const v = this.isNone("vector") ? { x: cx, y: cy } : (this.get<Vec2>("vector") ?? { x: cx, y: cy });
     const x = this.isNone("x") ? v.x : this.get<number>("x");
     const y = this.isNone("y") ? v.y : this.get<number>("y");
-    if (local) go.setPosition(go.parent!.x + x * go.parent!.worldScaleX, go.parent!.y + y * go.parent!.worldScaleY);
+    if (local) go.setLocalPosition(x, y);
     else go.setPosition(x, y);
   }
 });
@@ -470,8 +481,10 @@ registerAction("GetScale", class extends EveryFrame {
   tick() {
     const go = this.ownerTarget();
     if (!go) return;
+    this.set("vector", { x: go.sx, y: go.sy, z: 1 });
     this.set("xScale", go.sx);
     this.set("yScale", go.sy);
+    this.set("zScale", 1);
   }
 });
 
@@ -587,7 +600,7 @@ registerAction("FaceDirection", class extends Action {
 // ------------------------------------------------------------- rigidbody
 
 /** RigidBody2dActionBase-style velocity setters run in FixedUpdate when everyFrame. */
-abstract class BodyAction extends Action {
+export abstract class BodyAction extends Action {
   get everyFrame() {
     return !!this.raw<boolean>("everyFrame");
   }
@@ -606,8 +619,9 @@ abstract class BodyAction extends Action {
 
 registerAction("SetVelocity2d", class extends BodyAction {
   apply(go: GO) {
-    if (!go.body) return;
-    let vx = go.body.vx, vy = go.body.vy;
+    const b = go.body ?? go.outsideBody;
+    if (!b) return;
+    let vx = b.vx, vy = b.vy;
     if (!this.isNone("vector")) {
       const v = this.get<Vec2>("vector");
       vx = v.x;
@@ -615,7 +629,8 @@ registerAction("SetVelocity2d", class extends BodyAction {
     }
     if (!this.isNone("x")) vx = this.get<number>("x");
     if (!this.isNone("y")) vy = this.get<number>("y");
-    go.setVelocity(vx, vy);
+    b.vx = vx;
+    b.vy = vy;
   }
 });
 
@@ -654,7 +669,7 @@ registerAction("DecelerateV2", class extends Action {
 
 registerAction("SetCollider", class extends Action {
   onEnter() {
-    const go = this.ownerTarget();
+    const go = this.ownerTarget()?.colliderPart("box");
     if (go) {
       go.colliderEnabled = this.get<boolean>("active");
       if (go.terrainCollider) go.terrainCollider.enabled = go.colliderEnabled;
@@ -771,6 +786,8 @@ registerAction("Tk2dPlayAnimationWithEvents", class extends Action {
     anim.play(this.get<string>("clipName"));
     const done = this.ev("animationCompleteEvent");
     if (done) anim.onComplete = () => this.fsm.event(done);
+    const trigger = this.ev("animationTriggerEvent");
+    if (trigger) anim.onTrigger = () => this.fsm.event(trigger);
   }
 });
 
@@ -779,6 +796,8 @@ registerAction("Tk2dWatchAnimationEvents", class extends Action {
     const anim = this.ownerTarget()?.anim;
     const done = this.ev("animationCompleteEvent");
     if (anim && done) anim.onComplete = () => this.fsm.event(done);
+    const trigger = this.ev("animationTriggerEvent");
+    if (anim && trigger) anim.onTrigger = () => this.fsm.event(trigger);
   }
   onUpdate() {
     const anim = this.ownerTarget()?.anim;
@@ -893,7 +912,12 @@ registerAction("TransitionToAudioSnapshot", class extends Action {
 
 // ------------------------------------------------------------- spawning / effects
 
-function spawnPos(a: Action, defEuler: number[] = [0, 0, 0]): { pos: Vec2; rot: number; z: number; euler: number[] } {
+/** The prefab a spawn action names: an asset, or what its variable holds. */
+export function prefabOf(a: Action, name = "gameObject"): string | null {
+  return (a.fsm.read(a.p(name), null) as { name?: string } | null)?.name || null;
+}
+
+export function spawnPos(a: Action, defEuler: number[] = [0, 0, 0]): { pos: Vec2; rot: number; z: number; euler: number[] } {
   const sp = a.goParam("spawnPoint");
   const p = a.isNone("position") ? null : a.get<{ x: number; y: number; z?: number }>("position");
   const r = a.isNone("rotation") ? null : a.get<{ x: number; y: number; z: number }>("rotation");
@@ -908,11 +932,11 @@ function spawnPos(a: Action, defEuler: number[] = [0, 0, 0]): { pos: Vec2; rot: 
 const spawnAction = (name: string) =>
   registerAction(name, class extends Action {
     onEnter() {
-      const prefab = this.raw<ObjRef | null>("gameObject");
-      if (prefab?.name) {
+      const prefab = prefabOf(this);
+      if (prefab) {
         // SpawnObjectFromGlobalPool's default rotation is Euler(Vector3.up), CreateObject's Euler(zero)
         const { pos, rot, z, euler } = spawnPos(this, name === "SpawnObjectFromGlobalPool" ? [0, 1, 0] : [0, 0, 0]);
-        const go = host(this).spawn(prefab.name, pos, rot, z, euler);
+        const go = host(this).spawn(prefab, pos, rot, z, euler);
         this.set("storeObject", go);
       }
       this.finish();
@@ -925,30 +949,30 @@ spawnAction("SpawnObjectFromGlobalPool");
  * Spawn Random.Range(min, max + 1) prefab objects, each moved by its own origin variation and flung at a random
  * speed/angle (SpawnRandomObjects, SpawnRandomObjectsV2, FlingObjectsFromGlobalPool): one host call per object.
  */
-function spawnFlung(a: Action, prefab: string, ovx: number, ovy: number) {
+export function spawnFlung(a: Action, prefab: string, ovx: number, ovy: number, event?: string) {
   const { pos } = spawnPos(a);
   const n = randInt(a.get<number>("spawnMin"), a.get<number>("spawnMax") + 1);
   for (let i = 0; i < n; i++) {
     const p = { x: pos.x + (ovx ? rand(-ovx, ovx) : 0), y: pos.y + (ovy ? rand(-ovy, ovy) : 0) };
-    host(a).spawnParticles(prefab, p, 1, a.get("speedMin"), a.get("speedMax"), a.get("angleMin"), a.get("angleMax"), 0);
+    host(a).spawnParticles(prefab, p, 1, a.get("speedMin", 0), a.get("speedMax", 0), a.get("angleMin", 0), a.get("angleMax", 0), 0, event);
   }
 }
 
 registerAction("SpawnRandomObjects", class extends Action {
   onEnter() {
-    const prefab = this.raw<ObjRef | null>("gameObject");
+    const prefab = prefabOf(this);
     const ov = this.isNone("originVariation") ? 0 : this.get<number>("originVariation", 0) ?? 0;
-    if (prefab?.name) spawnFlung(this, prefab.name, ov, ov);
+    if (prefab) spawnFlung(this, prefab, ov, ov);
     this.finish();
   }
 });
 
 registerAction("FlingObjectsFromGlobalPool", class extends Action {
   onEnter() {
-    const prefab = this.raw<ObjRef | null>("gameObject");
+    const prefab = prefabOf(this);
     const ovx = this.isNone("originVariationX") ? 0 : this.get<number>("originVariationX", 0) ?? 0;
     const ovy = this.isNone("originVariationY") ? 0 : this.get<number>("originVariationY", 0) ?? 0;
-    if (prefab?.name) spawnFlung(this, prefab.name, ovx, ovy);
+    if (prefab) spawnFlung(this, prefab, ovx, ovy, this.isNone("FSMEvent") ? undefined : this.get<string>("FSMEvent"));
     this.finish();
   }
 });
@@ -1008,12 +1032,12 @@ function readArray(a: Action, name: string): unknown[] {
 }
 
 /** ActionHelpers.GetRandomWeightedIndex over FsmFloat[] weights. */
-function weightedIndexOf(a: Action, name: string) {
+export function weightedIndexOf(a: Action, name: string) {
   return weightedIndex(((a.params[name] as unknown[]) ?? []).map((w) => a.fsm.read(w as never, 1) as number));
 }
 
 /** Random.Range(int, int): max exclusive. */
-const randInt = (min: number, max: number) => (max <= min ? min : min + Math.floor(Math.random() * (max - min)));
+export const randInt = (min: number, max: number) => (max <= min ? min : min + Math.floor(Math.random() * (max - min)));
 
 registerAction("ActivateAllChildren", class extends Action {
   onEnter() {
@@ -1148,12 +1172,12 @@ registerAction("CallMethodProper", class extends Action {
     const args = (this.params.parameters as FsmParam[] | undefined) ?? [];
     const go = this.ownerTarget(), name = this.get<string>("methodName") ?? "", f = go?.messages.get(name);
     if (go && !f) unhandled(name, go);
-    if (f) this.set("storeResult", f(args.length ? this.fsm.read(args[0]) : undefined));
+    if (f) this.set("storeResult", f(...args.map((x) => this.fsm.read(x))));
     this.finish();
   }
 });
 
-for (const n of ["CallStaticMethod", "ShowGodfinderIcon"]) {
+for (const n of ["ShowGodfinderIcon"]) {
   registerAction(n, class extends Action {
     onEnter() {
       this.finish();
@@ -1210,9 +1234,41 @@ registerAction("Collision2dEvent", class extends Action {
     const other = this.fsm.graph.colliderGO(c.collider);
     const tag = this.isNone("collideTag") ? "" : this.get<string>("collideTag", "");
     if (tag && tag !== "Untagged" && other?.tag !== tag) return;
+    this.fsm.collision = c;
     this.set("storeCollider", other);
     this.set("storeForce", 0);
     this.event(this.ev("sendEvent"));
+  }
+});
+
+registerAction("Collision2dEventLayer", class extends Action {
+  private h = (c: ContactEvent) => {
+    const other = this.fsm.graph.colliderGO(c.collider);
+    const tag = this.isNone("collideTag") ? "" : this.get<string>("collideTag", "");
+    if ((tag && other?.tag !== tag) || (!this.isNone("collideLayer") && c.collider.layer !== this.get<number>("collideLayer"))) return;
+    this.fsm.collision = c;
+    this.set("storeCollider", other);
+    this.event(this.ev("sendEvent"));
+  };
+  private set_: Set<(c: ContactEvent) => void> | null = null;
+  onEnter() {
+    const t = this.raw<number>("collision"), go = this.owner;
+    this.set_ = t === 0 ? go.onCollisionEnter : t === 1 ? go.onCollisionStay : t === 2 ? go.onCollisionExit : null;
+    this.set_?.add(this.h);
+  }
+  onExit() {
+    this.set_?.delete(this.h);
+  }
+});
+
+registerAction("GetCollision2dInfo", class extends Action {
+  onEnter() {
+    const c = this.fsm.collision;
+    if (c) {
+      this.set("gameObjectHit", this.fsm.graph.colliderGO(c.collider));
+      this.set("contactNormal", { x: c.normal.x, y: c.normal.y, z: 0 });
+    }
+    this.finish();
   }
 });
 
@@ -1326,7 +1382,9 @@ const getFsmVar = (name: string) =>
       const go = this.ownerTarget();
       if (!go) return;
       const v = fsmOn(go, this.get<string>("fsmName", ""))?.vars.get(this.get<string>("variableName"));
-      if (v) this.set("storeValue", v.value);
+      if (v) return this.set("storeValue", v.value);
+      const key = `${this.get<string>("fsmName", "")}/${this.get<string>("variableName")}`;
+      if (go.nativeVars.has(key)) this.set("storeValue", go.nativeVars.get(key));
     }
   });
 getFsmVar("GetFsmFloat");
@@ -1513,9 +1571,9 @@ registerAction("SendHealthManagerDeathEvent", class extends Action {
 });
 
 /** SpriteFlash methods reachable by SendMessage (they also flash active child SpriteFlashes: SendToChildren). */
-const FLASH_MESSAGES = new Set(["flashInfected", "flashArmoured", "flashDung", "flashDungQuick", "flashSporeQuick", "flashWhiteQuick", "flashInfectedLong", "flashSoulGet", "flashShadeGet", "flashWhiteLong", "flashFocusHeal", "flashFocusGet", "flashHealBlue", "FlashingSuperDash"]);
-/** Calls with nothing to do here: story records, achievements. */
-const NO_EFFECT = new Set(["StoryRecord_defeated", "AwardAchievement"]);
+const FLASH_MESSAGES = new Set(["flashInfected", "flashArmoured", "flashDung", "flashDungQuick", "flashSporeQuick", "flashWhiteQuick", "flashInfectedLong", "flashSoulGet", "flashShadeGet", "flashWhiteLong", "flashFocusHeal", "flashFocusGet", "flashHealBlue", "FlashingSuperDash", "FlashingWhiteStay", "FlashingGhostWounded", "FlashingOrange", "FlashGrimmflame", "flashDreamImpact", "flashInfectedLoop"]);
+/** Calls with nothing to do here: story records, achievements, an empty call, paint splats, the room's darkness, False Knight's head (nothing on it listens); SetActive for a NonBouncer the object doesn't have. */
+const NO_EFFECT = new Set(["StoryRecord_defeated", "AwardAchievement", "SetActive", "", "None", "DoPaint", "SetDarkness", "ColorReturnNeutral"]);
 const unhandled = (fn: string, go: GO) => {
   if (NO_EFFECT.has(fn)) return;
   NO_EFFECT.add(fn);
@@ -1706,10 +1764,10 @@ registerAction("SpawnObjectFromGlobalPoolOverTimeV2", class extends Action {
 
 registerAction("SpawnRandomObjectsV2", class extends Action {
   onEnter() {
-    const prefab = this.raw<ObjRef | null>("gameObject");
+    const prefab = prefabOf(this);
     const ovx = this.isNone("originVariationX") ? 0 : this.get<number>("originVariationX", 0) ?? 0;
     const ovy = this.isNone("originVariationY") ? 0 : this.get<number>("originVariationY", 0) ?? 0;
-    if (prefab?.name) spawnFlung(this, prefab.name, ovx, ovy);
+    if (prefab) spawnFlung(this, prefab, ovx, ovy);
     this.finish();
   }
 });
@@ -1758,7 +1816,7 @@ registerAction("Tk2dSpriteSetColor", class extends EveryFrame {
 });
 
 /** Trigger2dEvent (tag filter only) and Trigger2dEventLayer (tag + layer), via the PlayMakerUnity2DProxy delegates. */
-abstract class TriggerEventBase extends Action {
+export abstract class TriggerEventBase extends Action {
   private h = (other: GO) => this.fire(other);
   private set_: Set<(o: GO) => void> | null = null;
   abstract matches(other: GO): boolean;
@@ -1778,6 +1836,9 @@ abstract class TriggerEventBase extends Action {
   private fire(other: GO) {
     if (!this.matches(other)) return;
     this.set("storeCollider", other);
+    this.send();
+  }
+  protected send() {
     this.event(this.ev("sendEvent"));
   }
 }
@@ -1870,6 +1931,14 @@ registerAction("StartWalker", class extends WalkerAction {
     if (this.isNone("walkRight")) w.startMoving();
     else w.go_(this.get<boolean>("walkRight") ? 1 : -1);
     w.clearTurnCooldown();
+  }
+});
+
+registerAction("SendEnemyMessage", class extends Action {
+  onEnter() {
+    const dir = { "GO LEFT": -1, "GO RIGHT": 1 }[this.get<string>("EventString", "" as never)];
+    if (dir) (this.goParam("Target")?.components.get("Walker") as Walker | undefined)?.receiveGo(dir);
+    this.finish();
   }
 });
 
@@ -2019,6 +2088,7 @@ registerAction("SetProperty", class extends Action {
   onEnter() {
     const p = this.params.targetProperty as unknown as { PropertyName: string; TargetTypeName: string; BoolParameter?: FsmParam };
     if (p?.PropertyName === "enabled" && p.TargetTypeName.includes("Collider2D")) this.fsm.go.colliderEnabled = !!this.fsm.read(p.BoolParameter, false);
+    else if (p?.PropertyName === "" || (p?.TargetTypeName === "PlayMakerFSM" && p.PropertyName === "enabled" && this.fsm.read(p.BoolParameter, false))) void 0; // nothing to set, or an FSM that already runs
     else console.warn(`[fsm] SetProperty ${p?.TargetTypeName}.${p?.PropertyName} (${this.fsm.go.name})`);
     this.finish();
   }
@@ -2221,7 +2291,7 @@ const EASE: Record<string, (k: number) => number> = {
 
 interface V3 { x: number; y: number; z: number }
 
-abstract class TweenAction extends Action {
+export abstract class TweenAction extends Action {
   abstract readonly type: string;
   /** Start value, end value and how to apply the eased value. */
   abstract begin(go: GO): { from: V3; to: V3; apply(v: V3): void };
@@ -2274,25 +2344,24 @@ abstract class TweenAction extends Action {
   }
 }
 
-const vec3 = (a: Action, name: string): V3 => ({ x: 0, y: 0, z: 0, ...(a.isNone(name) ? {} : a.get<Partial<V3>>(name)) });
+export const vec3 = (a: Action, name: string): V3 => ({ x: 0, y: 0, z: 0, ...(a.isNone(name) ? {} : a.get<Partial<V3>>(name)) });
 
 registerAction("iTweenMoveTo", class extends TweenAction {
   readonly type = "move";
   begin(go: GO) {
-    const local = this.raw<number>("space") === 1 && !!go.parent && !go.body;
+    const local = this.raw<number>("space") === 1;
     const at = this.goParam("transformPosition"), to = vec3(this, "vectorPosition");
     if (at) {
       to.x += at.x;
       to.y += at.y;
       to.z += at.z;
     }
-    const from = local ? { x: go.lx, y: go.ly, z: go.lz } : { x: go.x, y: go.y, z: go.z };
+    const from = { ...(local ? go.localPosition : { x: go.x, y: go.y }), z: local ? go.lz : go.z };
     return {
       from, to,
       apply: (v: V3) => {
         if (local) {
-          go.lx = v.x;
-          go.ly = v.y;
+          go.setLocalPosition(v.x, v.y);
           go.lz = v.z;
         } else {
           go.setPosition(v.x, v.y);
@@ -2458,5 +2527,247 @@ registerAction("ChaseObjectGround", class extends Action {
       }
     }
     b.vx = Math.min(max, Math.max(-max, b.vx));
+  }
+});
+
+// ---- Massive Moss Charger, Soul Master, Dung Defender
+
+registerAction("GGCheckIfBossSequence", class extends Action {
+  onEnter() {
+    this.event(this.ev("falseEvent"));
+    this.finish();
+  }
+});
+
+/** (a room without a zone of its own counts as the one that is asked for, unless that is the dream world) */
+registerAction("CheckCurrentMapZone", class extends Action {
+  onEnter() {
+    const ask = this.get<string>("mapZone"), zone = host(this).mapZone;
+    this.event(this.ev((zone ? zone === ask : ask !== "DREAM_WORLD") ? "equalEvent" : "notEqualEvent"));
+    this.finish();
+  }
+});
+
+/** WaitForHeroInPosition: he always is. SetTextMeshProColor: no object here has text. */
+registerAction("EndGGBossScene", class extends Action {
+  onEnter() {
+    this.fsm.graph.ended = true;
+    this.finish();
+  }
+});
+
+for (const n of ["WaitForHeroInPosition", "SetTextMeshProColor", "DebugFloat"]) {
+  registerAction(n, class extends Action {
+    onEnter() {
+      this.finish();
+    }
+  });
+}
+
+registerAction("BoundsBoxCollider", class extends EveryFrame {
+  tick() {
+    const b = this.ownerTarget("gameObject1")?.worldBox();
+    if (!b) return;
+    this.set("scaleVector2", { x: b.x1 - b.x0, y: b.y1 - b.y0 });
+    this.set("scaleX", b.x1 - b.x0);
+    this.set("scaleY", b.y1 - b.y0);
+  }
+});
+
+registerAction("BoxColliderOffset", class extends EveryFrame {
+  tick() {
+    const o = this.ownerTarget("gameObject1")?.box?.offset;
+    if (!o) return;
+    this.set("offsetVector2", { x: o.x, y: o.y });
+    this.set("offsetX", o.x);
+    this.set("offsetY", o.y);
+  }
+});
+
+registerAction("HasComponent", class extends EveryFrame {
+  tick() {
+    const go = this.ownerTarget(), name = this.get<string>("component");
+    const has = !!go && (name === "BoxCollider2D" ? !!go.box : go.components.has(name));
+    this.set("store", has);
+    this.event(this.ev(has ? "trueEvent" : "falseEvent"));
+  }
+});
+
+for (const [n, kind] of [["SetCircleCollider", "circle"], ["SetPolygonCollider", "polygon"]] as const) {
+  registerAction(n, class extends Action {
+    onEnter() {
+      const go = this.ownerTarget()?.colliderPart(kind);
+      if (go) go.colliderEnabled = !!this.get<boolean>("active");
+      this.finish();
+    }
+  });
+}
+
+/** Once on enter and once per FixedUpdate. */
+export abstract class FixedAction extends Action {
+  abstract tick(go: GO, b: NonNullable<GO["body"]>): void;
+  onEnter() {
+    this.onFixedUpdate();
+  }
+  onFixedUpdate() {
+    const go = this.ownerTarget();
+    if (go?.body) this.tick(go, go.body);
+  }
+}
+
+registerAction("Decelerate", class extends FixedAction {
+  tick(_go: GO, b: NonNullable<GO["body"]>) {
+    const d = this.get<number>("deceleration");
+    b.vx = Math.sign(b.vx) * Math.max(0, Math.abs(b.vx) - d);
+    b.vy = Math.sign(b.vy) * Math.max(0, Math.abs(b.vy) - d);
+  }
+});
+
+registerAction("ChaseObjectV2", class extends FixedAction {
+  tick(go: GO, b: NonNullable<GO["body"]>) {
+    const t = this.goParam("target");
+    if (!t) return;
+    let dx = t.x + this.get<number>("offsetX", 0) - go.x, dy = t.y + this.get<number>("offsetY", 0) - go.y;
+    const l = Math.max(1, Math.hypot(dx, dy)), f = this.get<number>("accelerationForce"), max = this.get<number>("speedMax");
+    dx = (dx / l) * f;
+    dy = (dy / l) * f;
+    // the clamp sees the velocity before this step's force, which the solver adds afterwards (mass 1)
+    const v = Math.hypot(b.vx, b.vy), k = v > max ? max / v : 1;
+    b.vx = b.vx * k + dx * FIXED_DT;
+    b.vy = b.vy * k + dy * FIXED_DT;
+  }
+});
+
+registerAction("AccelerateVelocity", class extends Action {
+  onFixedUpdate() {
+    const b = this.ownerTarget()?.body;
+    if (!b) return;
+    const clamp = (v: number, m: number) => Math.max(-m, Math.min(m, v));
+    if (!this.isNone("xAccel")) b.vx = clamp(b.vx + this.get<number>("xAccel"), this.get<number>("xMaxSpeed"));
+    if (!this.isNone("yAccel")) b.vy = clamp(b.vy + this.get<number>("yAccel"), this.get<number>("yMaxSpeed"));
+  }
+});
+
+registerAction("SetPositionToObject", class extends Action {
+  onEnter() {
+    const go = this.ownerTarget(), t = this.goParam("targetObject");
+    if (go && t) {
+      go.setPosition(t.x + (this.isNone("xOffset") ? 0 : this.get<number>("xOffset")), t.y + (this.isNone("yOffset") ? 0 : this.get<number>("yOffset")));
+      go.lz = t.z + (this.isNone("zOffset") ? 0 : this.get<number>("zOffset")) - (go.parent?.z ?? 0);
+    }
+    this.finish();
+  }
+});
+
+registerAction("DestroyAllChildren", class extends Action {
+  onEnter() {
+    for (const c of [...(this.goParam("gameObject") ?? this.ownerTarget())?.children ?? []]) c.destroy();
+    this.finish();
+  }
+});
+
+registerAction("DetachChildren", class extends Action {
+  onEnter() {
+    for (const c of [...(this.ownerTarget()?.children ?? [])]) c.setParent(null);
+    this.finish();
+  }
+});
+
+registerAction("SetColorValue", class extends EveryFrame {
+  tick() {
+    this.set("colorVariable", this.get("color"));
+  }
+});
+
+registerAction("GetColorRGBA", class extends EveryFrame {
+  tick() {
+    const c = this.get<Rgba>("color");
+    this.set("storeRed", c.r);
+    this.set("storeGreen", c.g);
+    this.set("storeBlue", c.b);
+    this.set("storeAlpha", c.a);
+  }
+});
+
+registerAction("GetMaterialColor", class extends Action {
+  onEnter() {
+    const c = this.ownerTarget()?.color;
+    if (c) this.set("color", { r: c[0], g: c[1], b: c[2], a: c[3] });
+    this.finish();
+  }
+});
+
+registerAction("GetVector3XYZ", class extends EveryFrame {
+  tick() {
+    const v = vec3(this, "vector3Variable");
+    this.set("storeX", v.x);
+    this.set("storeY", v.y);
+    this.set("storeZ", v.z);
+  }
+});
+
+registerAction("Vector3Lerp", class extends EveryFrame {
+  tick() {
+    const a = vec3(this, "fromVector"), b = vec3(this, "toVector"), k = Math.max(0, Math.min(1, this.get<number>("amount")));
+    this.set("storeResult", { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k });
+  }
+});
+
+registerAction("GetAngleBetweenPoints", class extends EveryFrame {
+  tick() {
+    const a = vec3(this, "point1"), b = vec3(this, "point2"), d = Math.atan2(a.y - b.y, a.x - b.x) / D2R;
+    this.set("storeAngle", d < 0 ? d + 360 : d);
+  }
+});
+
+registerAction("DistanceBetweenPoints", class extends EveryFrame {
+  tick() {
+    const a = vec3(this, "point1"), b = vec3(this, "point2");
+    // (without ignoreZ the second point still loses its z: it goes through a Vector2)
+    this.set("distanceResult", this.raw<boolean>("ignoreZ") ? Math.hypot(a.x - b.x, a.y - b.y) : Math.hypot(a.x - b.x, a.y - b.y, a.z));
+  }
+});
+
+registerAction("RandomFloatEither", class extends Action {
+  onEnter() {
+    this.set("storeResult", this.get(randInt(0, 100) < 50 ? "value1" : "value2"));
+    this.finish();
+  }
+});
+
+registerAction("FloatAddV2", class extends EveryFrame {
+  tick() {
+    if (!this.isNone("activeBool") && !this.get<boolean>("activeBool")) return;
+    this.set("floatVariable", this.get<number>("floatVariable") + this.get<number>("add") * (this.raw<boolean>("perSecond") ? Time.deltaTime : 1));
+  }
+});
+
+for (const [n, pick] of [["SetFloatToHighest", Math.max], ["SetFloatToSmallest", Math.min]] as const) {
+  registerAction(n, class extends EveryFrame {
+    tick() {
+      this.set("floatVariable", pick(this.get<number>("value1"), this.get<number>("value2")));
+    }
+  });
+}
+
+registerAction("FadeAudio", class extends Action {
+  private volume(v: number) {
+    const go = this.ownerTarget();
+    if (!go) return;
+    go.audioVolume = v;
+    if (go.audioHandle?.gain) go.audioHandle.gain.value = v;
+  }
+  onEnter() {
+    this.volume(this.get<number>("startVolume"));
+  }
+  onExit() {
+    this.volume(this.get<number>("endVolume"));
+  }
+  onUpdate() {
+    const go = this.ownerTarget(), a = this.get<number>("startVolume"), b = this.get<number>("endVolume");
+    if (!go) return;
+    const v = go.audioVolume + (b - a) * (Time.deltaTime / this.get<number>("time")), done = a > b ? v <= b : v >= b;
+    this.volume(done ? b : v);
+    if (done) this.finish();
   }
 });

@@ -309,6 +309,7 @@ export class CharmEffects {
 
   /** ExtraDamageable.RecieveExtraDamage */
   extraDamage(node: TargetNode, type: ExtraDamageType) {
+    node = node.passTo ?? node;
     const hm = node.health;
     if (!hm || hm.isDead || isInvincible(node) || this.tickedFrame.has(node)) return;
     this.tickedFrame.add(node);

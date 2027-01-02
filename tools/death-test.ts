@@ -1,24 +1,14 @@
 // Headless Knight death sequence in Gruz Mother's room: Hero Death FSM, corpses, PlayerDead timing.
-// Needs `npm run dev` (assets over HTTP).  usage: npx tsx tools/death-test.ts
-(globalThis as { __ASSET_BASE__?: string }).__ASSET_BASE__ = "http://localhost:5173";
-import { ACTIONS, type ActionName, PlayerAction } from "../src/engine/input";
+//  usage: npx tsx tools/death-test.ts
 import { SpriteLibrary } from "../src/engine/tk2d";
 import { Time } from "../src/engine/time";
 import { gruzMotherEntry } from "../src/bosses/gruzMother";
 import { Fight } from "../src/game/fight";
 import { defaultLoadout } from "../src/game/loadout";
-
-class FakeInput {
-  actions = {} as Record<ActionName, PlayerAction>;
-  moveX = 0; moveY = 0; enabled = true;
-  bindings = {} as never;
-  constructor() { for (const a of ACTIONS) this.actions[a.name] = new PlayerAction(0.3); }
-  update() { for (const a of ACTIONS) this.actions[a.name].commit(0); }
-}
+import { ctx, FakeInput } from "./headless";
 
 const knight = await SpriteLibrary.load("/extracted/knight");
 const arena = await gruzMotherEntry.build({ audio: null, knight });
-const ctx = { canvas: { width: 1600, height: 900 } } as unknown as CanvasRenderingContext2D;
 const fight = new Fight(ctx, arena, new FakeInput() as never, knight, null, defaultLoadout());
 let endedAt = -1;
 let t = 0;

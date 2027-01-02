@@ -1,27 +1,16 @@
-// Headless checks for Crystal Heart and the Dream Nail (src/hero/superDash.ts, dreamNail.ts). Needs `npm run dev`.
-(globalThis as { __ASSET_BASE__?: string }).__ASSET_BASE__ = "http://localhost:5173";
-import { ACTIONS, type ActionName, PlayerAction } from "../src/engine/input";
+// Headless checks for Crystal Heart and the Dream Nail (src/hero/superDash.ts, dreamNail.ts).
+import { type ActionName } from "../src/engine/input";
 import { SpriteLibrary } from "../src/engine/tk2d";
 import { Fight } from "../src/game/fight";
 import { defaultLoadout } from "../src/game/loadout";
 import { buildTrainingRoom } from "../src/game/room";
 import { loadCharmArt } from "../src/hero/charmAssets";
 import { CollisionSide } from "../src/hero/heroController";
+import { ctx, FakeInput } from "./headless";
 
-class FakeInput {
-  actions = {} as Record<ActionName, PlayerAction>;
-  moveX = 0; moveY = 0; enabled = true; held = new Set<ActionName>(); bindings = {} as never;
-  constructor() { for (const a of ACTIONS) this.actions[a.name] = new PlayerAction(a.name === "up" || a.name === "down" ? 0.5 : 0.3); }
-  update() {
-    for (const a of ACTIONS) this.actions[a.name].commit(this.held.has(a.name) ? 1 : 0);
-    this.moveX = (this.held.has("right") ? 1 : 0) - (this.held.has("left") ? 1 : 0);
-    this.moveY = (this.held.has("up") ? 1 : 0) - (this.held.has("down") ? 1 : 0);
-  }
-}
 const knight = await SpriteLibrary.load("/extracted/knight");
 const spells = await SpriteLibrary.load("/extracted/spells");
 const art = await loadCharmArt([], { dreamNail: true, crystalHeart: true });
-const ctx = { canvas: { width: 1600, height: 900 } } as unknown as CanvasRenderingContext2D;
 let failed = 0;
 const check = (n: string, ok: boolean, d: string) => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"}  ${n.padEnd(44)} ${d}`); };
 

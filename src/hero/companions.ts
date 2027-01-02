@@ -1,6 +1,6 @@
 // Charm companions and projectiles: Glowing Womb (KnightHatchling.cs), Weaversong (Weaverling FSMs), Dreamshield
 // (Orbit Shield FSMs) and Flukenest (SpellFluke.cs, Spell Fluke Dung FSMs). Values are the prefabs' own.
-import { Body, type Collider, type ContactEvent, FIXED_DT, Layer, polyOverlapsPoly, type Vec2 } from "../engine/physics";
+import { Body, type Collider, collisionMask, type ContactEvent, FIXED_DT, Layer, polyOverlapsPoly, type Vec2 } from "../engine/physics";
 import { SpriteFlash } from "../engine/spriteFlash";
 import { SpriteAnimator, type SpriteLibrary } from "../engine/tk2d";
 import { AttackTypes } from "../enemy/healthManager";
@@ -254,7 +254,7 @@ export class Hatchling extends CharmObject {
         this.chase(h, 2, 25, 150, 0, 0, { x: 0, y: -0.5 });
         if (this.heroDistance() < 1) {
           state = "None";
-          this.body.collideMask = 1 << Layer.TERRAIN;
+          this.body.collideMask = collisionMask(Layer.HERO_ATTACK);
           this.playLoop();
           this.anim.play(this.clip("Tele End"));
           this.co = "TeleEnd";
@@ -603,6 +603,8 @@ export class Weaverling extends CharmObject {
 
 // ------------------------------------------------------------------------------------------ Dreamshield
 
+interface EnemyBullet { OrbitShieldHit(from: Vec2): void }
+
 export class OrbitShield extends CharmObject {
   private angle = 0; // (spawned without a rotation: the prefab's 90° is overwritten)
   focusing = false;
@@ -706,10 +708,11 @@ export class OrbitShield extends CharmObject {
         this.fx.host.sound("sword_hit_reject", { at: this.pos() });
         this.blockT = 0.25;
       }
-      const owner = c.owner as (TargetNode & { sendEvent(n: string): void }) | undefined;
+      const owner = c.owner as (TargetNode & { sendEvent(n: string): void; components?: Map<string, unknown> }) | undefined;
       if (typeof owner?.sendEvent === "function") {
         owner.sendEvent("ORBIT SHIELD"); // False Knight's barrels break on it
         owner.parent?.sendEvent("ORBIT SHIELD");
+        if (this.state === "Idle") (owner.components?.get("EnemyBullet") as EnemyBullet | undefined)?.OrbitShieldHit(this.pos()); // (Pulse Block doesn't)
       }
     }
     this.inside.clear();

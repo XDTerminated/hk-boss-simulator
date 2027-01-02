@@ -278,10 +278,6 @@ export class CameraPost {
     }
   }
 
-  get available() {
-    return !!this.gl;
-  }
-
   /** Release the WebGL context now rather than whenever it is garbage-collected. */
   dispose() {
     releaseContext(this.gl);

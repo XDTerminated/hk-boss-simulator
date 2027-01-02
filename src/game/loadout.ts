@@ -1,7 +1,7 @@
 // Everything chosen before a fight. Persisted per browser.
 
 export interface Loadout {
-  abilities: { mothwingCloak: boolean; shadeCloak: boolean; mantisClaw: boolean; monarchWings: boolean; crystalHeart: boolean; dreamNail: boolean };
+  abilities: { mothwingCloak: boolean; shadeCloak: boolean; mantisClaw: boolean; monarchWings: boolean; crystalHeart: boolean; dreamNail: boolean; ismasTear: boolean };
   spells: { fireball: 0 | 1 | 2; quake: 0 | 1 | 2; scream: 0 | 1 | 2 };
   nailArts: { cyclone: boolean; greatSlash: boolean; dashSlash: boolean };
   /** 0 = Old Nail … 4 = Pure Nail */
@@ -17,8 +17,6 @@ export interface CharmInfo {
   id: number;
   name: string;
   cost: number;
-  /** Whether the fight simulation implements its effect yet. */
-  implemented: boolean;
 }
 
 // PlayerData.charmCost_N defaults (1.5.12620)
@@ -32,17 +30,10 @@ const NAMES = [
   "Sprintmaster", "Dreamshield", "Weaversong", "Carefree Melody",
 ];
 
-/** Charms whose effects are simulated. Updated as features land. */
-// 1, 2, 24 have no effect in a boss fight (geo / map), so they count as faithfully "simulated".
-export const IMPLEMENTED_CHARMS = new Set<number>([
-  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-]);
-
 export const CHARMS: CharmInfo[] = NAMES.slice(1).map((name, i) => ({
   id: i + 1,
   name,
   cost: COSTS[i + 1],
-  implemented: IMPLEMENTED_CHARMS.has(i + 1),
 }));
 
 export const NAIL_NAMES = ["Old Nail", "Sharpened Nail", "Channelled Nail", "Coiled Nail", "Pure Nail"];
@@ -55,7 +46,7 @@ export const SPELL_NAMES = {
 
 export function defaultLoadout(): Loadout {
   return {
-    abilities: { mothwingCloak: true, shadeCloak: true, mantisClaw: true, monarchWings: true, crystalHeart: false, dreamNail: false },
+    abilities: { mothwingCloak: true, shadeCloak: true, mantisClaw: true, monarchWings: true, crystalHeart: false, dreamNail: false, ismasTear: false },
     spells: { fireball: 1, quake: 1, scream: 1 },
     nailArts: { cyclone: false, greatSlash: false, dashSlash: false },
     nailLevel: 1,

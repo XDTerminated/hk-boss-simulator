@@ -206,7 +206,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     cameraEvent: (name) => fx.cameraEvent(name),
     cameraVar: (name, value) => fx.cameraVar(name, value),
     areaTitle: (ev) => fx.bossTitle(ev, true),
-    isBossScene: false,
+    bossLevel: null,
     playerData: {
       getBool: (n) => {
         // hasSpell: the Knight owns any spell (the west wall is then repaired with metal)
@@ -564,7 +564,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
   // Battle Gate Break Effect (playOnAwake when Broken appears)
   fx.attach(child("Battle Gate Break Effect", broken), "level46", "Fk Break Wall/Broken/Battle Gate Break Effect", true);
   // Roof Collider: NonSlider polygon over the hole (two boxes along its outline). Its Roof Control FSM cancels the
-  // Knight's jump and superdash on contact: HeroController.OnCollisionEnter2D does that for the "CancelsJump" tag.
+  // Knight's jump and superdash on contact: HeroController.OnCollisionEnter2D does that for the "Roof" tag.
   const roof = childAt("Roof Collider", broken, 9.449, 32.42, -0.27);
   roof.layer = Layer.TERRAIN;
   roof.worldColliders = [rectCollider("Roof Collider", [9.449 - 1.44013, 32.42 + 0.71662, 0.95612, 2.58196], false), rectCollider("Roof Collider", [9.449 - 0.48401, 32.42 + 1.20443, 2.02841, 2.09415], false)];
@@ -573,7 +573,7 @@ function buildWorld(fight: Fight, a: Assets, fx: Effects): FsmWorld {
     const x = -0.484 + (1.2318 * i) / 8, y = 0.7166 + (0.4878 * (i + 0.5)) / 8;
     roof.worldColliders.push(rectCollider("Roof Collider", [9.449 + x, 32.42 + y, 1.2318 / 8, 1.25 - y], false));
   }
-  for (const c of roof.worldColliders) c.tags = new Set(["NonSlider", "CancelsJump"]);
+  for (const c of roof.worldColliders) c.tags = new Set(["NonSlider", "Roof"]);
   const repaired = wallPart("Repaired", "FK_break__0006_wall_metal", 9.449, 32.42, -0.27, false);
   repaired.worldColliders = [rectCollider("Repaired", [8.00519, 29.9931, 2.99293, 3.00592], false)];
   invincibleScenery(repaired, [8.00519, 29.9931, 2.99293, 3.00592]);

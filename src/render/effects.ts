@@ -61,6 +61,7 @@ export class Effects {
   readonly pw: ParticleWorld | null;
   private graph: SceneGraph | null = null;
   private geoLib: SpriteLibrary | null = null;
+  noGeo = false;
   private readonly sprites = new Map<string, StaticSprite>();
 
   constructor(private fight: Fight, readonly lib: ParticleLib | null = null) {
@@ -342,7 +343,7 @@ export class Effects {
     const g = this.graph;
     if (!d || !g || !d.rigidbody) return null;
     if (d.spatterOrange) return this.spatter(d, pos);
-    if (d.geoControl) return this.geo(d, pos);
+    if (d.geoControl) return this.noGeo ? null : this.geo(d, pos);
     if (!d.spriteKeys?.length || !d.box) return null; // "Tiny Transient" rocks have no renderer
     const go = g.create(name);
     go.layer = d.layer;

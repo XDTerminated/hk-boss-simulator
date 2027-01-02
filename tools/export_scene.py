@@ -467,6 +467,9 @@ def main():
                    "layerName": layer_names[layer] if layer < len(layer_names) else str(layer),
                    "components": [n for n in cnames if n not in ctypes]}
             ent["friction"] = collider_friction(co, d)
+            hurts = next((A.tt(o) for n, o in comps if n == "DamageHero"), None)
+            if hurts and hurts["m_Enabled"]:
+                ent["damage"] = {"amount": hurts["damageDealt"], "hazardType": hurts["hazardType"], "shadowDashHazard": bool(hurts["shadowDashHazard"])}
             if cn == "BoxCollider2D":
                 sx, sy = d["m_Size"]["x"] / 2, d["m_Size"]["y"] / 2
                 pts = [apply2(M, off["x"] + px, off["y"] + py) for px, py in ((-sx, -sy), (sx, -sy), (sx, sy), (-sx, sy))]
@@ -536,7 +539,7 @@ def main():
         return {k: v for k, v in d.items() if not k.startswith("m_")}
 
     markers = {"cameraLocks": [], "transitions": [], "spawnCandidates": [], "battleScene": None,
-               "battleGates": [], "boss": None, "blurPlanes": [], "other": []}
+               "battleGates": [], "boss": None, "blurPlanes": [], "hazardRespawns": [], "other": []}
     gruz_root = None
     for go_pid, god in G.go.items():
         cn = G.comp_names(go_pid)
@@ -546,6 +549,14 @@ def main():
             e["box"] = box_of(go_pid)
             e["params"] = clean(mb_data(go_pid, "CameraLockArea"))
             markers["cameraLocks"].append(e)
+        if "HazardRespawnTrigger" in cn and G.active(go_pid):
+            t = mb_data(go_pid, "HazardRespawnTrigger")
+            mo = A.resolve(A.main, t["respawnMarker"]) if t["respawnMarker"]["m_PathID"] else None
+            if mo is not None:
+                mk = A.tt(mo)
+                M = G.world_go(mk["m_GameObject"]["m_PathID"])
+                markers["hazardRespawns"].append({"name": name, "path": G.path(go_pid), "box": box_of(go_pid), "once": bool(t["fireOnce"]),
+                                                  "at": [r6(M[0, 3]), r6(M[1, 3])], "faceRight": bool(mk["respawnFacingRight"])})
         if "TransitionPoint" in cn:
             e = go_info(go_pid)
             e["box"] = box_of(go_pid)
